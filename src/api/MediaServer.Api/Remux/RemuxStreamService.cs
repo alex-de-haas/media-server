@@ -60,32 +60,10 @@ internal sealed class RemuxStreamService(
             return (null, RemuxRefusal.Unknown);
         }
 
-        var index = store.Load(mediaSourceId, absolute);
-        if (index is null)
-        {
-            return (null, RemuxRefusal.NotIndexed);
-        }
-
-        // A source with a picture we cannot describe would otherwise be served as an audio-only container.
-        // The resolver gates on what the *client* can decode and this gates on what we can *write*, which
-        // are not the same question — the same drift that once produced a video with no sound, on the other
-        // axis. AV1 is the live case: a recent Apple TV decodes it and nothing here can write its entry.
-        if (index.Tracks.Any(track => track.Kind == IndexedTrackKind.Video)
-            && RemuxTrackChoice.Video(index) is null)
-        {
-            return (null, RemuxRefusal.NotPackageable);
-        }
-
-        var streams = await database.MediaStreams.AsNoTracking()
-            .Where(stream => stream.MediaSourceId == mediaSourceId)
-            .Select(stream => new StreamRow(
-                stream.Id, stream.StreamType, stream.Index, stream.IsExternal, stream.ExternalPath,
-                stream.Codec, stream.Language))
-            .ToListAsync(cancellationToken);
-
-        // A chosen dub that lives in its own file is the reason the layout takes more than one input.
-        var sidecar = streams.FirstOrDefault(stream =>
-            stream.Id == audioStreamId && stream.IsExternal && stream.Type == StreamType.Audio);
+        var sourceLease = store.TryRead(mediaSourceId);
+        if (sourceLease is null) return (null, RemuxRefusal.NotIndexed);
+        var readers = new List<IDisposable> { sourceLease };
+        var handedOff = false;
 
         var opened = new List<Stream>();
         // Every file the answer is made of, so a cache validator can cover all of them and not just the
@@ -95,6 +73,33 @@ internal sealed class RemuxStreamService(
 
         try
         {
+            var index = store.Load(mediaSourceId, absolute);
+            if (index is null)
+            {
+                return (null, RemuxRefusal.NotIndexed);
+            }
+
+            // A source with a picture we cannot describe would otherwise be served as an audio-only container.
+            // The resolver gates on what the *client* can decode and this gates on what we can *write*, which
+            // are not the same question — the same drift that once produced a video with no sound, on the other
+            // axis. AV1 is the live case: a recent Apple TV decodes it and nothing here can write its entry.
+            if (index.Tracks.Any(track => track.Kind == IndexedTrackKind.Video)
+                && RemuxTrackChoice.Video(index) is null)
+            {
+                return (null, RemuxRefusal.NotPackageable);
+            }
+
+            var streams = await database.MediaStreams.AsNoTracking()
+                .Where(stream => stream.MediaSourceId == mediaSourceId)
+                .Select(stream => new StreamRow(
+                    stream.Id, stream.StreamType, stream.Index, stream.IsExternal, stream.ExternalPath,
+                    stream.Codec, stream.Language))
+                .ToListAsync(cancellationToken);
+
+            // A chosen dub that lives in its own file is the reason the layout takes more than one input.
+            var sidecar = streams.FirstOrDefault(stream =>
+                stream.Id == audioStreamId && stream.IsExternal && stream.Type == StreamType.Audio);
+
             var inputs = new List<Mp4Synthesizer.Input>();
             var tracks = new List<Mp4Synthesizer.TrackRef>();
 
@@ -118,6 +123,13 @@ internal sealed class RemuxStreamService(
                     return (null, RemuxRefusal.Unknown);
                 }
 
+                var sidecarLease = store.TryRead(sidecar.Id);
+                if (sidecarLease is null)
+                {
+                    await DisposeAllAsync(opened);
+                    return (null, RemuxRefusal.NotIndexed);
+                }
+                readers.Add(sidecarLease);
                 var sidecarIndex = store.Load(sidecar.Id, sidecarPath);
                 if (sidecarIndex is null)
                 {
@@ -288,29 +300,30 @@ internal sealed class RemuxStreamService(
                 at += opened[i].Length;
             }
 
-            return (
-                new RemuxStream(
-                    new SynthesizedMp4Stream(
-                        built.Header,
-                        parts,
-                        settings.PlaybackDiagnosticsEnabled
-                            ? new RemuxStreamMeter(
-                                logger, mediaSourceId.ToString("N")[..8], activity,
-                                (from, to) => Whose(spans, tracks, built.Header.LongLength, from, to),
-                                // In a minimal API this token is the request's own abort signal, so a
-                                // response cut off — by the client, or by Kestrel's minimum data rate
-                                // when a full player stops reading — says so instead of looking served.
-                                () => cancellationToken.IsCancellationRequested)
-                            : null),
-                    "video/mp4",
-                    etag,
-                    lastModified),
-                RemuxRefusal.Unknown);
+            var content = new SynthesizedMp4Stream(
+                built.Header,
+                parts,
+                settings.PlaybackDiagnosticsEnabled
+                    ? new RemuxStreamMeter(
+                        logger, mediaSourceId.ToString("N")[..8], activity,
+                        (from, to) => Whose(spans, tracks, built.Header.LongLength, from, to),
+                        () => cancellationToken.IsCancellationRequested)
+                    : null,
+                readers);
+            handedOff = true;
+            return (new RemuxStream(content, "video/mp4", etag, lastModified), RemuxRefusal.Unknown);
         }
         catch
         {
             await DisposeAllAsync(opened);
             throw;
+        }
+        finally
+        {
+            if (!handedOff)
+            {
+                foreach (var reader in readers) reader.Dispose();
+            }
         }
     }
 

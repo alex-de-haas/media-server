@@ -7,8 +7,12 @@ namespace MediaServer.Api.Hosty;
 /// </summary>
 public sealed class HostyOptions
 {
+    internal Jellyfin.ArtworkCacheAccess ArtworkCache { get; } = new();
+
     /// <summary>The app's stable reverse-DNS id (token audience for identity validation).</summary>
     public required string AppId { get; init; }
+
+    public string? InstallationId { get; init; }
 
     public string? ServiceKey { get; init; }
 
@@ -95,6 +99,7 @@ public sealed class HostyOptions
             // Fall back to sane defaults so the app still boots for standalone local runs
             // (outside Core); identity validation simply stays disabled without a service token.
             AppId = Read("HOSTY_APP_ID") ?? "com.haas.media-server",
+            InstallationId = Read("HOSTY_APP_INSTALLATION_ID"),
             ServiceKey = Read("HOSTY_APP_SERVICE_KEY"),
             ServiceToken = Read("HOSTY_APP_SERVICE_TOKEN"),
             CoreOrigin = Read("HOSTY_CORE_ORIGIN") ?? "http://localhost:3001",

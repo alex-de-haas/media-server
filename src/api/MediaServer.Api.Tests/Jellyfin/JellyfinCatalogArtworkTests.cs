@@ -1,3 +1,4 @@
+using Imposter.Abstractions;
 using MediaServer.Api.Data;
 using MediaServer.Api.Hosty;
 using MediaServer.Api.Jellyfin;
@@ -101,9 +102,66 @@ public sealed class JellyfinCatalogArtworkTests : IDisposable
         });
     }
 
-    private JellyfinImageService CreateImageService()
+    [Fact]
+    public async Task A_missing_downloaded_backdrop_is_refetched_once_and_its_catalog_selection_is_preserved()
     {
-        var hosty = new HostyOptions
+        var catalogId = Guid.NewGuid();
+        var now = DateTimeOffset.UtcNow;
+        var tag = Guid.NewGuid().ToString("N");
+        var cache = Directory.CreateTempSubdirectory("media-artwork-recovery");
+        try
+        {
+            using var context = _db.Create();
+            context.Catalogs.Add(new Catalog { Id = catalogId, Name = "Movies", Type = CatalogType.Movie,
+                Root = "/movies", CreatedAt = now, UpdatedAt = now });
+            SeedMovieWithBackdrop(context, catalogId, "Film", now, tag, [0]);
+            await context.SaveChangesAsync();
+            File.Delete(Assert.Single(_tempFiles));
+
+            using var handler = new ArtworkHandler();
+            using var http = new HttpClient(handler);
+            var factory = IHttpClientFactory.Imposter();
+            factory.CreateClient(JellyfinImageService.HttpClientName).Returns(http);
+            var access = new HostyOptions { AppId = "fixture", CoreOrigin = "http://localhost", AppDataDir = cache.FullName, AppCacheDirOverride = cache.FullName };
+            var images = CreateImageService(factory.Instance(), hosty: access);
+            for (var i = 0; i < 2; i++)
+            {
+                var pending = images.GetImageAsync(JellyfinIds.Catalog(catalogId), ImageType.Primary, null, 0, null, default);
+                if (i == 0)
+                {
+                    await handler.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                    Assert.Null(access.ArtworkCache.TryMaintain());
+                    handler.Release.SetResult();
+                }
+                var art = await pending;
+                Assert.NotNull(art);
+                Assert.Equal(tag, art.Tag);
+                Assert.Equal([1, 2, 3], art.Content);
+            }
+            Assert.Equal(1, handler.Requests);
+            Assert.Equal([1, 2, 3], await File.ReadAllBytesAsync(Path.Combine(cache.FullName, "images", tag + ".jpg")));
+        }
+        finally { cache.Delete(recursive: true); }
+    }
+
+    private sealed class ArtworkHandler : HttpMessageHandler
+    {
+        public int Requests { get; private set; }
+        public readonly TaskCompletionSource Entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public readonly TaskCompletionSource Release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Assert.Equal("https://image.tmdb.org/b.jpg", request.RequestUri?.AbsoluteUri);
+            Requests++;
+            Entered.TrySetResult();
+            await Release.Task.WaitAsync(cancellationToken);
+            return new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new ByteArrayContent([1, 2, 3]) };
+        }
+    }
+
+    private JellyfinImageService CreateImageService(IHttpClientFactory? http = null, HostyOptions? hosty = null)
+    {
+        hosty ??= new HostyOptions
         {
             AppId = "com.haas.media-server",
             CoreOrigin = "http://localhost:3001",
@@ -112,7 +170,7 @@ public sealed class JellyfinCatalogArtworkTests : IDisposable
         return new JellyfinImageService(
             _db.Create(), new JellyfinCatalogArtwork(_db.Create(), TestSettings.English), new JellyfinShelfArtwork(_db.Create(), new EmptyShelf(), TestSettings.English),
             new JellyfinCollectionService(_db.Create()), new JellyfinPersonService(_db.Create()),
-            new StubHttpClientFactory(), hosty, TestSettings.English);
+            http ?? new StubHttpClientFactory(), hosty, TestSettings.English);
     }
 
     public void Dispose()

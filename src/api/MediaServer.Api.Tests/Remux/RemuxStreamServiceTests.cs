@@ -118,6 +118,18 @@ public sealed class RemuxStreamServiceTests : IDisposable
         return sourceId;
     }
 
+    [Fact]
+    public async Task Real_remux_response_keeps_its_index_leased_until_disposal()
+    {
+        var id = Seed();
+        var (response, _) = await OpenAsync(id);
+        Assert.NotNull(response);
+        Assert.Null(_store.TryWrite(id));
+        await response.Content.DisposeAsync();
+        using var writer = _store.TryWrite(id);
+        Assert.NotNull(writer);
+    }
+
     private Task<(RemuxStream? Stream, RemuxRefusal Refusal)> OpenAsync(
         Guid sourceId, Guid? audio = null, Guid? subtitle = null) =>
         Service().OpenAsync(sourceId, audio, subtitle, VideoSignalling.DolbyVision, CancellationToken.None);

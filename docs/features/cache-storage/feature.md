@@ -1,7 +1,7 @@
 ---
 created: 2026-08-11
-updated: 2026-08-11
-summary: Remux indexes and downloaded artwork live in the Hosty cache directory, persistent but never backed up.
+updated: 2026-11-30
+summary: Storage exposes safe cleanup for playback indexes and downloaded artwork, with bounded diagnostic writers and verified adoption of historical logs.
 ---
 
 # Cache Storage
@@ -29,6 +29,74 @@ the app is stopped, where the cost was minutes of downtime on every update.
 - `JellyfinImageService` roots the artwork cache (`images/`) under the same resolved
   directory. Naming, serving, and the periodic sweep are as
   [storage-and-data](../storage-and-data/feature.md) describes.
+
+## Hosty Storage groups
+
+The manifest labels the actual storage roots for both runtime profiles.
+
+| Group | Location | What happens after loss |
+| --- | --- | --- |
+| Library and viewing history | `data` | Restore the app backup for the SQLite catalog, viewing history, settings and other durable state. Older installations can also contain legacy diagnostic files here. |
+| Downloaded artwork | `cache/images` | The next request fetches remote posters, backdrops or photos using metadata retained in the catalog. An unavailable provider can leave artwork temporarily unavailable. |
+| Playback indexes | `cache/remux-index` | The background worker rereads available eligible Matroska media and external audio tracks, one index at a time. Rebuilt indexes occupy space again. |
+| Orphaned playback indexes | Counted under playback indexes | No catalog source or external audio row owns these verified files. |
+| Playback and request diagnostics | `cache/diagnostics` | Enabled writers create new traces. Older observations cannot be reconstructed. |
+
+An index records source offsets and timing. Original media remains on its catalog mount.
+Removing a current index can delay indexed MP4 playback until the worker rebuilds it.
+Direct-file playback uses the original file. The worker keeps indexes whose database owners
+survive a temporarily unavailable catalog mount. The existing orphan sweep runs once per
+process.
+
+## Playback index cleanup
+
+A running installation exposes two disjoint index groups through Core's reviewed storage maintenance
+interface. **Clear cache** offers verified orphaned indexes. **Clear nonessential data** also
+offers currently referenced indexes with an accessible source eligible for rebuilding. Indexes
+with an extant catalog owner outside that rebuildable set stay in place.
+
+Each review can offer up to 128 idle indexes per group. The owner checks the original
+installation, caller, selected group, exact cache file identity and current catalog ownership.
+A builder holds an exclusive lease through index publication. A remux response keeps read leases
+for its source and external audio until disposal. Busy files, replacement files, unknown
+entries, links and mounted children stay in place. A request with a retained receipt can finish
+after interruption without deleting a new index in the original location. Reviews and receipts
+live beside the index directory in the managed cache.
+
+After a referenced index is removed, the background worker discovers the missing index on an
+ordinary pass. The worker checks again after an idle delay of up to five minutes, then rebuilds
+available sources one at a time. Remux playback waits for each affected index to be ready.
+Direct playback keeps using the original media. Disk savings from removing referenced indexes
+are temporary because the next successful rebuild uses that space again.
+
+## Artwork cleanup
+
+**Clear cache** offers up to 128 downloaded images in one review. Each candidate has a matching
+catalog, collection or person record with an HTTP source that the image service can request again.
+The owner excludes external paths, local-only images, retired references, links and unknown files.
+A request holds its cache lease across the entire read or download and publication. A sweep or
+review needs exclusive access. Applying a review checks the current catalog source and original
+file identity again. Replaying a request keeps any subsequently downloaded image.
+
+## Diagnostic retention
+
+When enabled, each writer retains one active file and one previous generation under
+`cache/diagnostics`. The per-generation budget is 4 MiB, up to 16 MiB across
+`requests.log`, `playback-diagnostics.log` and their `.1` generations. Writers serialize
+appends and rotation independently and preserve request credential redaction. Oversized
+individual entries produce a short omission record.
+
+Earlier releases wrote exact files with those names in `data` when a sibling `logs`
+directory was unavailable, or in that sibling when accessible. New writes use the
+diagnostics cache. Before serving requests, an installation with a distinct cache checks those
+two names under its data folder and the conventional sibling logs folder when that folder is
+visible to the runtime. It archives ordinary single-link files under `cache/diagnostics/legacy`
+with their location in the filename. It verifies file identity and SHA-256, flushes the archive
+and removes the matching original only after checking it again. A partial copy resumes from
+its verified prefix. A conflicting archive, open writer, changed source or unknown file is
+preserved. Docker installations cannot adopt host files outside their mounted directories.
+The historical archives retain their original bytes separately from the 16 MiB rolling budget.
+A legacy file that remains under `data` continues to be included in backups.
 
 ## Migration
 
@@ -58,7 +126,21 @@ that — a stale index reads as absent and rebuilds. For artwork the same restor
 reads as cache misses that refetch, and the sweep reclaims whatever the restored
 database no longer names.
 
+In a managed Core fixture, a Storage review identified one 13-byte downloadable poster.
+Applying the review preserved a local-only image. Replaying it preserved the new bytes at
+the original poster path. Both historical diagnostic streams moved byte-for-byte. The Core
+archive retained the catalog and excluded the migrated logs, artwork and cleanup receipts.
+
 ## Testing Expectations
+
+- `RotatingDiagnosticLogTests` exercises concurrent appends, bounded generations, oversized
+  entries, exact legacy adoption, active writers, divergent archives and recovery of interrupted transfers.
+- `RemuxIndexServiceTests` exercises both cleanup groups with real temporary Matroska indexes,
+  replay after interruption, replacement and active-use protection, automatic rediscovery,
+  and rebuilding while preserving catalog rows and original source bytes.
+- `RemuxStreamServiceTests` verifies that an actual remux response holds its lease until disposal.
+- `JellyfinCatalogArtworkTests` exercises an actual cache miss with an in-flight download and the exclusive cleanup fence, refetch through the catalog's
+  retained image URL and reuse on the next request.
 
 - `HostyOptionsTests` — cache root resolution: injected path preferred, data
   directory fallback.

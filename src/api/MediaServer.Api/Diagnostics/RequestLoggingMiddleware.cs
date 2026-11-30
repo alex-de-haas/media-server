@@ -14,9 +14,7 @@ namespace MediaServer.Api.Diagnostics;
 public sealed class RequestLoggingMiddleware(
     RequestDelegate next, ILogger<RequestLoggingMiddleware> logger, string logFilePath)
 {
-    // The middleware is a singleton; serialize writes with an async gate so concurrent requests don't
-    // block thread-pool threads on file I/O (which a lock + synchronous AppendAllText would).
-    private static readonly SemaphoreSlim Gate = new(1, 1);
+    private readonly RotatingDiagnosticLog output = new(logFilePath);
 
     // Jellyfin deliberately accepts a reusable access token as the `api_key`/`ApiKey` query parameter
     // for media and image URLs, which clients open without custom headers (see
@@ -54,15 +52,7 @@ public sealed class RequestLoggingMiddleware(
 
             try
             {
-                await Gate.WaitAsync(context.RequestAborted);
-                try
-                {
-                    await File.AppendAllTextAsync(logFilePath, line + Environment.NewLine, context.RequestAborted);
-                }
-                finally
-                {
-                    Gate.Release();
-                }
+                await output.AppendAsync(line, context.RequestAborted);
             }
             // Never let request logging break a request; surface the failure to stdout instead — but let a
             // genuine caller-requested cancellation propagate rather than swallowing it.

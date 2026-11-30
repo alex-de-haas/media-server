@@ -40,6 +40,8 @@ public sealed class ImageCacheSweeper(
 
     public async Task<ImageCacheSweepReport> SweepAsync(CancellationToken cancellationToken)
     {
+        using var lease = hosty.ArtworkCache.TryMaintain();
+        if (lease is null) return new ImageCacheSweepReport(0, 0, 0);
         var directory = JellyfinImageService.CacheDirectory(hosty);
         if (!Directory.Exists(directory))
         {
@@ -69,7 +71,7 @@ public sealed class ImageCacheSweeper(
             try
             {
                 var file = new FileInfo(path);
-                if (!file.Exists || file.LastWriteTimeUtc > cutoff)
+                if (file.Name.StartsWith(".storage-cleanup-", StringComparison.Ordinal) || !file.Exists || file.LastWriteTimeUtc > cutoff)
                 {
                     continue;
                 }

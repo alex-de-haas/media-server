@@ -140,6 +140,7 @@ public sealed class JellyfinImageService(
     public async Task<ImagePayload?> GetImageAsync(
         string itemPublicId, ImageType type, string? tag, int index, int? appUserId, CancellationToken cancellationToken)
     {
+        using var lease = await hosty.ArtworkCache.ReadAsync(cancellationToken);
         // The synthetic views resolve first: neither id is a media item or a catalog, and both borrow their
         // artwork from something else in the library — a representative franchise, the shelf's top title.
         if (JellyfinCollectionService.IsView(itemPublicId))
@@ -393,7 +394,7 @@ public sealed class JellyfinImageService(
         }
     }
 
-    private static string ExtensionFor(string url)
+    internal static string ExtensionFor(string url)
     {
         if (Uri.TryCreate(url, UriKind.Absolute, out var uri) && Path.GetExtension(uri.AbsolutePath) is { Length: > 0 } extension)
         {

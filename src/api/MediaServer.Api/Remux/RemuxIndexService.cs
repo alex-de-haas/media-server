@@ -68,6 +68,9 @@ public sealed class RemuxIndexService(
     /// <summary>Walks one source and stores the result. Returns false when there is nothing to walk.</summary>
     internal async Task<bool> BuildAsync(Candidate candidate, CancellationToken cancellationToken)
     {
+        using var writer = store.TryWrite(candidate.Key);
+        if (writer is null) return false;
+
         try
         {
             progress?.Start(candidate);
@@ -160,17 +163,7 @@ public sealed class RemuxIndexService(
     /// </summary>
     internal async Task<int> PruneAsync(CancellationToken cancellationToken)
     {
-        // Both a source and a sidecar stream can own an index, so both keep theirs alive.
-        var live = await database.MediaSources.AsNoTracking()
-            .Select(source => source.Id)
-            .ToHashSetAsync(cancellationToken);
-        foreach (var streamId in await database.MediaStreams.AsNoTracking()
-                     .Where(stream => stream.IsExternal)
-                     .Select(stream => stream.Id)
-                     .ToListAsync(cancellationToken))
-        {
-            live.Add(streamId);
-        }
+        var live = await OwnedIndexKeysAsync(cancellationToken);
 
         var removed = 0;
         foreach (var stored in store.Stored())
@@ -180,6 +173,8 @@ public sealed class RemuxIndexService(
                 continue;
             }
 
+            using var writer = store.TryWrite(stored);
+            if (writer is null) continue;
             store.Delete(stored);
             removed++;
         }
@@ -192,9 +187,29 @@ public sealed class RemuxIndexService(
         return removed;
     }
 
-    private async Task<List<Candidate>> IndexableAsync(CancellationToken cancellationToken)
+    internal async Task<bool> HasIndexOwnerAsync(Guid key, CancellationToken cancellationToken)
+        => await database.MediaSources.AnyAsync(source => source.Id == key, cancellationToken)
+            || await database.MediaStreams.AnyAsync(stream => stream.Id == key && stream.IsExternal, cancellationToken);
+
+    internal async Task<HashSet<Guid>> OwnedIndexKeysAsync(CancellationToken cancellationToken)
+    {
+        // A source or external sidecar row remains an owner even when its mount is offline.
+        var live = await database.MediaSources.AsNoTracking().Select(source => source.Id).ToHashSetAsync(cancellationToken);
+        live.UnionWith(await database.MediaStreams.AsNoTracking().Where(stream => stream.IsExternal)
+            .Select(stream => stream.Id).ToListAsync(cancellationToken));
+        return live;
+    }
+
+    internal async Task<List<Candidate>> IndexableAsync(CancellationToken cancellationToken, Guid? onlyKey = null)
     {
         var candidates = new List<Candidate>();
+        Guid? sidecarOwner = null;
+        if (onlyKey is { } key)
+        {
+            sidecarOwner = await database.MediaStreams.AsNoTracking()
+                .Where(stream => stream.Id == key && stream.IsExternal && stream.StreamType == StreamType.Audio && stream.ExternalPath != null)
+                .Select(stream => (Guid?)stream.MediaSourceId).SingleOrDefaultAsync(cancellationToken);
+        }
         var catalogs = await database.Catalogs.AsNoTracking()
             .ToDictionaryAsync(catalog => catalog.Id, cancellationToken);
 
@@ -212,14 +227,15 @@ public sealed class RemuxIndexService(
                     item.PublicId,
                     item.RemovedAt,
                 })
-            .Where(row => row.PublicId != null && row.RemovedAt == null && row.CatalogId != null)
+            .Where(row => row.PublicId != null && row.RemovedAt == null && row.CatalogId != null
+                && (onlyKey == null || row.Id == onlyKey || row.Id == sidecarOwner))
             .ToListAsync(cancellationToken);
 
         var visible = new HashSet<Guid>();
         foreach (var row in rows)
         {
             visible.Add(row.Id);
-            if (!Indexable.Contains(row.Container) ||
+            if (onlyKey is not null && row.Id != onlyKey || !Indexable.Contains(row.Container) ||
                 !catalogs.TryGetValue(row.CatalogId!.Value, out var catalog) ||
                 !sandbox.TryResolve(catalog, row.Path, out var absolute) ||
                 !File.Exists(absolute))
@@ -240,7 +256,7 @@ public sealed class RemuxIndexService(
         var sidecars = await database.MediaStreams.AsNoTracking()
             .Where(stream => stream.IsExternal
                 && stream.StreamType == StreamType.Audio
-                && stream.ExternalPath != null)
+                && stream.ExternalPath != null && (onlyKey == null || stream.Id == onlyKey))
             .Select(stream => new { stream.Id, stream.MediaSourceId, stream.ExternalPath })
             .ToListAsync(cancellationToken);
 

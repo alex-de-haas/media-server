@@ -20,13 +20,16 @@ internal sealed class SynthesizedMp4Stream : Stream
     private readonly IReadOnlyList<Stream> _parts;
     private readonly long[] _starts;                // where each part begins in the output
     private readonly RemuxStreamMeter? _meter;
+    private readonly IReadOnlyList<IDisposable>? _indexReaders;
     private long _position;
 
-    public SynthesizedMp4Stream(byte[] header, IReadOnlyList<Stream> parts, RemuxStreamMeter? meter = null)
+    public SynthesizedMp4Stream(byte[] header, IReadOnlyList<Stream> parts, RemuxStreamMeter? meter = null,
+        IReadOnlyList<IDisposable>? indexReaders = null)
     {
         _header = header;
         _parts = parts;
         _meter = meter;
+        _indexReaders = indexReaders;
         _starts = new long[parts.Count + 1];
         _starts[0] = header.Length;
         for (var i = 0; i < parts.Count; i++)
@@ -200,10 +203,17 @@ internal sealed class SynthesizedMp4Stream : Stream
     {
         if (disposing)
         {
-            _meter?.Done();
-            foreach (var part in _parts)
+            try
             {
-                part.Dispose();
+                _meter?.Done();
+                foreach (var part in _parts) part.Dispose();
+            }
+            finally
+            {
+                if (_indexReaders is not null)
+                {
+                    foreach (var reader in _indexReaders) reader.Dispose();
+                }
             }
         }
 

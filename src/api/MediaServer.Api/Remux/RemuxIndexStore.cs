@@ -18,6 +18,40 @@ public sealed class RemuxIndexStore(string appCacheDirectory, ILogger<RemuxIndex
 {
     private readonly string _directory = Path.Combine(appCacheDirectory, "remux-index");
 
+    internal string DirectoryPath => _directory;
+    internal SemaphoreSlim MaintenanceLock { get; } = new(1, 1);
+
+    private readonly Lock _leaseGate = new();
+    private readonly Dictionary<Guid, int> _leases = [];
+
+    internal IDisposable? TryRead(Guid source) => TryLease(source, exclusive: false);
+    internal IDisposable? TryWrite(Guid source) => TryLease(source, exclusive: true);
+
+    private IDisposable? TryLease(Guid source, bool exclusive)
+    {
+        lock (_leaseGate)
+        {
+            var current = _leases.GetValueOrDefault(source);
+            if (current < 0 || exclusive && current > 0) return null;
+            _leases[source] = exclusive ? -1 : current + 1;
+            return new IndexLease(() =>
+            {
+                lock (_leaseGate)
+                {
+                    var remaining = _leases[source] - 1;
+                    if (remaining <= 0) _leases.Remove(source);
+                    else _leases[source] = remaining;
+                }
+            });
+        }
+    }
+
+    private sealed class IndexLease(Action release) : IDisposable
+    {
+        private Action? _release = release;
+        public void Dispose() => Interlocked.Exchange(ref _release, null)?.Invoke();
+    }
+
     internal string PathFor(Guid mediaSourceId) => Path.Combine(_directory, $"{mediaSourceId:N}.idx");
 
     /// <summary>
@@ -138,6 +172,9 @@ public sealed class RemuxIndexStore(string appCacheDirectory, ILogger<RemuxIndex
 
     internal MatroskaIndex? Load(Guid mediaSourceId, string sourcePath)
     {
+        using var reader = TryRead(mediaSourceId);
+        if (reader is null) return null;
+
         var file = new FileInfo(sourcePath);
 
         if (_loaded.TryGetValue(mediaSourceId, out var cached) && cached.Stamp.Matches(file))
@@ -178,6 +215,9 @@ public sealed class RemuxIndexStore(string appCacheDirectory, ILogger<RemuxIndex
     /// <summary>True when a usable index already exists, without paying to decode the sample tables.</summary>
     internal bool IsCurrent(Guid mediaSourceId, string sourcePath)
     {
+        using var reader = TryRead(mediaSourceId);
+        if (reader is null) return false;
+
         var path = PathFor(mediaSourceId);
         if (!File.Exists(path))
         {
@@ -218,9 +258,11 @@ public sealed class RemuxIndexStore(string appCacheDirectory, ILogger<RemuxIndex
         File.Move(temporary, path, overwrite: true);
     }
 
+    internal void Forget(Guid mediaSourceId) => _loaded.TryRemove(mediaSourceId, out _);
+
     internal void Delete(Guid mediaSourceId)
     {
-        _loaded.TryRemove(mediaSourceId, out _);
+        Forget(mediaSourceId);
 
         foreach (var path in new[] { PathFor(mediaSourceId), PathFor(mediaSourceId) + ".partial" })
         {

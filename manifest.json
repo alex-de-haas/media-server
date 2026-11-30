@@ -3,7 +3,7 @@
   "id": "com.haas.media-server",
   "name": "Media Server",
   "description": "Self-hosted media server: torrent ingest, automatic organize/identify/probe, and a Jellyfin-compatible streaming surface for native clients (Infuse).",
-  "version": "0.97.0",
+  "version": "0.98.0",
   "source": {
     "type": "git",
     "repository": "https://github.com/alex-de-haas/media-server.git",
@@ -34,7 +34,7 @@
           "type": "docker",
           "image": {
             "repository": "ghcr.io/alex-de-haas/media-server-api",
-            "tag": "0.97.0",
+            "tag": "0.98.0",
             "pullPolicy": "always"
           },
           "ports": [
@@ -83,7 +83,7 @@
           "type": "docker",
           "image": {
             "repository": "ghcr.io/alex-de-haas/media-server-web",
-            "tag": "0.97.0",
+            "tag": "0.98.0",
             "pullPolicy": "always"
           },
           "ports": [
@@ -292,7 +292,7 @@
       "type": "boolean",
       "default": "false",
       "label": "Playback diagnostics",
-      "description": "Log every playback-state request from clients like Infuse to logs/playback-diagnostics.log, and report where each remux response spends its time - disk or network - plus how much of a file the chosen tracks are. Records ids, positions, flags and rates only - no titles, paths or tokens. Leave off for normal use."
+      "description": "Log every playback-state request from clients like Infuse to cache/diagnostics/playback-diagnostics.log, and report where each remux response spends its time - disk or network - plus how much of a file the chosen tracks are. Records ids, positions, flags and rates only - no titles, paths or tokens. Leave off for normal use."
     }
   ],
   "telemetry": {
@@ -326,7 +326,22 @@
     "summary": "Self-hosted media server with torrent ingest, auto-organize, and a Jellyfin-compatible surface.",
     "descriptionFile": "docs/store.md"
   },
+  "provides": [
+    "storage-maintenance"
+  ],
   "interfaces": {
+    "storage-maintenance": [
+      {
+        "key": "default",
+        "endpoint": "api",
+        "path": "/api/storage/v1",
+        "version": 1,
+        "capabilities": [
+          "preview",
+          "apply"
+        ]
+      }
+    ],
     "mcp": [
       {
         "key": "default",
@@ -340,6 +355,59 @@
       {
         "key": "default",
         "path": "skills/media-server"
+      }
+    ]
+  },
+  "storageGroups": {
+    "version": 1,
+    "groups": [
+      {
+        "id": "library",
+        "label": "Library and viewing history",
+        "kind": "essential",
+        "description": "Catalog database, viewing history and settings. Older installations can also contain legacy diagnostic logs.",
+        "paths": [
+          "data"
+        ]
+      },
+      {
+        "id": "artwork",
+        "cleanupInterface": "default",
+        "label": "Downloaded artwork",
+        "kind": "cache",
+        "description": "Remote posters, backdrops and photos. Review up to 128 files. The next request fetches cleared artwork when its source is available.",
+        "paths": [
+          "cache/images"
+        ]
+      },
+      {
+        "id": "playback-indexes",
+        "label": "Playback indexes",
+        "kind": "recoverable",
+        "description": "Byte positions and timing for eligible Matroska sources and external audio tracks. Review up to 128 idle indexes at a time.",
+        "paths": [
+          "cache/remux-index"
+        ],
+        "recovery": "The background worker rebuilds eligible missing indexes during its next passes, without a manual scan. Remux playback waits for each rebuild. Rebuilt indexes consume disk space again.",
+        "cleanupInterface": "default"
+      },
+      {
+        "id": "orphan-playback-indexes",
+        "label": "Orphaned playback indexes",
+        "kind": "cache",
+        "description": "Verified indexes whose source or external audio record has been removed from the catalog. Review up to 128 idle indexes at a time.",
+        "paths": [],
+        "cleanupInterface": "default",
+        "withinGroup": "playback-indexes"
+      },
+      {
+        "id": "diagnostics",
+        "label": "Playback and request diagnostics",
+        "kind": "cache",
+        "description": "Rotating request and playback diagnostics, including verified historical logs adopted from older versions.",
+        "paths": [
+          "cache/diagnostics"
+        ]
       }
     ]
   }
