@@ -1,4 +1,4 @@
-using System.Text;
+using MediaServer.Api.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -143,9 +143,7 @@ public sealed class PlaybackDiagnosticsWriter(string path, ILogger<PlaybackDiagn
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     };
 
-    private static readonly UTF8Encoding Utf8WithoutBom = new(encoderShouldEmitUTF8Identifier: false);
-
-    private readonly SemaphoreSlim mutex = new(1, 1);
+    private readonly RotatingDiagnosticLog output = new(path);
     private bool failed;
 
     /// <summary>The file records are appended to; surfaced so startup can log where to look.</summary>
@@ -161,18 +159,7 @@ public sealed class PlaybackDiagnosticsWriter(string path, ILogger<PlaybackDiagn
 
         try
         {
-            var line = JsonSerializer.Serialize(record, SerializerOptions) + Environment.NewLine;
-            await mutex.WaitAsync(cancellationToken);
-            try
-            {
-                // No BOM: Encoding.UTF8 emits one when it creates the file, which makes the first
-                // line unparseable to ordinary JSON-lines tooling (`json.loads` rejects it outright).
-                await File.AppendAllTextAsync(path, line, Utf8WithoutBom, cancellationToken);
-            }
-            finally
-            {
-                mutex.Release();
-            }
+            await output.AppendAsync(JsonSerializer.Serialize(record, SerializerOptions), cancellationToken);
         }
         catch (OperationCanceledException)
         {
@@ -185,7 +172,7 @@ public sealed class PlaybackDiagnosticsWriter(string path, ILogger<PlaybackDiagn
         }
     }
 
-    public void Dispose() => mutex.Dispose();
+    public void Dispose() => output.Dispose();
 }
 
 /// <summary>One observed playback-state request. Property names are the JSON field names.</summary>

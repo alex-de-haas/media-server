@@ -198,7 +198,7 @@ Plans: 6 In Progress · 2 Draft · 2 On Hold.
 - [Background Tasks and Progress](features/background-tasks/feature.md) — Background jobs for long-running work with observable, restart-safe state and progress reporting to the UI.
 - [Blu-ray Sources and MKV Creation](features/bluray-import/feature.md) — BDMV discs import as durable Blu-ray sources, and administrators create MKV versions from a chosen playlist. · [plan](features/bluray-import/plan.md): In Progress, 10/22, updated 2026-10-10
 - [Build and Deployment](features/build-and-deployment/feature.md) — How Media Server is developed under the dev profile and delivered as docker images through GitHub Actions.
-- [Cache Storage](features/cache-storage/feature.md) — Remux indexes and downloaded artwork live in the Hosty cache directory, persistent but never backed up.
+- [Cache Storage](features/cache-storage/feature.md) — Storage exposes safe cleanup for playback indexes and downloaded artwork, with bounded diagnostic writers and verified adoption of historical logs.
 - [Catalog Maintenance](features/catalog-maintenance/feature.md) — Scan for media and Refresh metadata keep each catalog in step with its disk and its metadata sources.
 - [Catalogs](features/catalogs/feature.md) — Operator-configured catalogs that drive parsing, target paths, naming, seeding policy and metadata language.
 - [Collections (Movie Franchises)](features/collections/feature.md) — Owned movies grouped into TMDb franchise collections in the web UI and as a Jellyfin boxsets library.

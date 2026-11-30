@@ -94,7 +94,7 @@ builder.Services.AddHostedService<ChangeLogPruner>();
 if (settings.PlaybackDiagnosticsEnabled)
 {
     builder.Services.AddSingleton(serviceProvider => new PlaybackDiagnosticsWriter(
-        Path.Combine(ResolveLogsDirectory(hosty), "playback-diagnostics.log"),
+        Path.Combine(RotatingDiagnosticLog.DirectoryFor(hosty), "playback-diagnostics.log"),
         serviceProvider.GetRequiredService<ILogger<PlaybackDiagnosticsWriter>>()));
 }
 
@@ -275,6 +275,8 @@ builder.Services.AddSingleton(serviceProvider => new RemuxIndexStore(
     hosty.AppCacheDir, serviceProvider.GetRequiredService<ILogger<RemuxIndexStore>>()));
 builder.Services.AddSingleton<IndexingProgress>();
 builder.Services.AddScoped<RemuxIndexService>();
+builder.Services.AddScoped<ArtworkStorageInventory>();
+builder.Services.AddScoped<RemuxStorageMaintenance>();
 builder.Services.AddScoped<RemuxStreamService>();
 builder.Services.AddScoped<IRemuxReadiness, RemuxReadiness>();
 builder.Services.AddHostedService<RemuxIndexWorker>();
@@ -533,6 +535,8 @@ using (var scope = app.Services.CreateScope())
             .LogError(exception, "Migrating remux indexes into the cache directory failed; affected indexes will be rebuilt.");
     }
 
+    LegacyDiagnosticLogs.Adopt(hosty, services.GetRequiredService<ILoggerFactory>().CreateLogger("Startup.HistoricalDiagnostics"));
+
     // Cached artwork moves the same way — same derived-data argument — plus a repointing of the
     // ImageAsset rows that pin absolute paths into the old location, so nothing is refetched.
     // Equally best-effort: artwork refetches on demand.
@@ -554,7 +558,7 @@ using (var scope = app.Services.CreateScope())
 // runtime the app ships with is never Development and so could never be observed.
 if (app.Environment.IsDevelopment() || settings.PlaybackDiagnosticsEnabled)
 {
-    var requestLogPath = Path.Combine(ResolveLogsDirectory(hosty), "requests.log");
+    var requestLogPath = Path.Combine(RotatingDiagnosticLog.DirectoryFor(hosty), "requests.log");
     app.UseMiddleware<RequestLoggingMiddleware>(requestLogPath);
     app.Logger.LogInformation("Request logging enabled -> {Path}", requestLogPath);
 }
@@ -585,7 +589,8 @@ app.UsePublicSurfaceAllowlist(hosty);
 // endpoint validated it locally and succeeded anyway. The refusal is also logged, which would leave a
 // steady stream of "identity token is invalid" beside a surface that works.
 app.UseWhen(
-    context => !context.Request.Path.StartsWithSegments(McpEndpoints.Path),
+    context => !context.Request.Path.StartsWithSegments(McpEndpoints.Path)
+        && !context.Request.Path.StartsWithSegments(RemuxStorageEndpoints.Path),
     branch => branch.UseAuthentication());
 app.Use(async (context, next) =>
 {
@@ -611,6 +616,7 @@ app.MapIngestEndpoints();
 app.MapLibraryEndpoints();
 app.MapManagementEndpoints();
 app.MapMcpEndpoints();
+app.MapRemuxStorageEndpoints();
 app.MapPersonEndpoints();
 app.MapCollectionEndpoints();
 app.MapGroupEndpoints();
@@ -683,15 +689,3 @@ app.MapGet("/api/me", async (ClaimsPrincipal principal, MediaServerDbContext dat
 }).RequireAuthorization();
 
 app.Run();
-
-// Hosty keeps app logs beside the data directory (apps/<id>/logs); fall back to the data directory
-// itself when that layout is absent, e.g. a standalone local run outside Core.
-static string ResolveLogsDirectory(HostyOptions hosty)
-{
-    var appRoot = Path.GetDirectoryName(hosty.AppDataDir);
-    var logsDir = appRoot is not null && Directory.Exists(Path.Combine(appRoot, "logs"))
-        ? Path.Combine(appRoot, "logs")
-        : hosty.AppDataDir;
-    Directory.CreateDirectory(logsDir);
-    return logsDir;
-}
