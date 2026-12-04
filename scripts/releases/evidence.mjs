@@ -10,7 +10,7 @@ export function artifactPredicate({ sourceCommit, inputFingerprint, repository, 
   return { schemaVersion: 'hosty-artifact-provenance.0.1', repository, sourceCommit, inputFingerprint,
     artifactId, platforms, validation: { workflow: '.github/workflows/ci.yml', runId: String(validationRunId) } };
 }
-export function verifyProvenance(subject, receipt, repository, { run = execFileSync } = {}) {
+export function verifyProvenance(subject, receipt, repository, { run = execFileSync, listDirectory = readdirSync } = {}) {
   const options = { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 };
   const image = subject.startsWith('oci://');
   const artifact = image ? subject : resolve(subject);
@@ -21,7 +21,7 @@ export function verifyProvenance(subject, receipt, repository, { run = execFileS
     if (!image) {
       // Fetch without a custom predicate query; enforce the predicate during signature verification.
       run('gh', ['attestation', 'download', artifact, '--repo', repository], { ...options, cwd: directory });
-      const files = readdirSync(directory).filter(name => /^sha256[:-][a-f0-9]{64}\.jsonl$/.test(name));
+      const files = listDirectory(directory).filter(name => /^sha256[:-][a-f0-9]{64}\.jsonl$/.test(name));
       if (files.length !== 1) throw new Error('Expected one downloaded artifact attestation bundle.');
       bundle = ['--bundle', join(directory, files[0])];
     }

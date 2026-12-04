@@ -88,15 +88,38 @@ export async function promote({ store, config, repository, target, release, meta
   });
 }
 
+const imageReceiptPath = (imageId, receipt) => `artifacts/images/${imageId}/${receipt.inputFingerprint}/${receipt.digest.slice(7)}.json`;
+
+async function retainedImageReceipt({ store, head, imageId, receipt, prove, repository }) {
+  const path = imageReceiptPath(imageId, receipt);
+  const retained = store.json(head, path);
+  if (!retained) return receipt;
+  const { buildSourceCommit: originalSource, ...originalIdentity } = retained;
+  const { buildSourceCommit: newSource, ...newIdentity } = receipt;
+  if (!fullCommit(originalSource) || canonical(originalIdentity) !== canonical(newIdentity)) {
+    throw new Error(`Immutable release collision: ${path}`);
+  }
+  // Both builds produced the same artifact. Preserve the first receipt, but only
+  // if its own attestation (not just the latest build's) still verifies.
+  if (originalSource !== newSource) {
+    await prove(`oci://${retained.repository}@${retained.digest}`, retained, repository);
+  }
+  return retained;
+}
+
 export async function publishApps({ root, plan, artifacts, store, verify = verifyImage, prove = verifyProvenance, request = fetch, aliases = publishVersionAliases, validate = validateCombination }) {
-  const receipts = new Map(), errors = new Map(), failures = []; 
+  const receipts = new Map(), errors = new Map(), failures = [];
+  const metadataHead = store.refresh();
   for (const image of plan.images.filter(i => i.decision !== 'unchanged-app')) {
     try {
     const receipt = image.decision === 'reuse' ? image.previous : JSON.parse(readFileSync(join(artifacts, `${image.recipe.id}.json`)));
     if (receipt.inputFingerprint !== image.inputFingerprint || receipt.repository !== image.recipe.repository
       || (image.decision === 'build' && receipt.buildSourceCommit !== plan.sourceCommit)) throw new Error('Image result does not belong to this qualified build plan.');
     await verify(receipt.repository, receipt.digest, image.recipe.platforms);
-    await prove(`oci://${receipt.repository}@${receipt.digest}`, receipt, plan.repository); receipts.set(image.recipe.id, receipt);
+    await prove(`oci://${receipt.repository}@${receipt.digest}`, receipt, plan.repository);
+    receipts.set(image.recipe.id, await retainedImageReceipt({
+      store, head: metadataHead, imageId: image.recipe.id, receipt, prove, repository: plan.repository
+    }));
     } catch (error) { errors.set(image.recipe.id, error); }
   }
   for (const selected of plan.apps.filter(a => a.selected)) {
@@ -139,7 +162,7 @@ export async function publishApps({ root, plan, artifacts, store, verify = verif
       for (const file of files) changes[`${releasePath}/${file.path}`] = { immutable: true, value: file.data, mode: file.mode };
       for (const image of plan.images.filter(i => i.recipe.appId === app.id && receipts.has(i.recipe.id))) {
         const receipt = receipts.get(image.recipe.id);
-        changes[`artifacts/images/${image.recipe.id}/${receipt.inputFingerprint}/${receipt.digest.slice(7)}.json`] = { immutable: true, value: receipt };
+        changes[imageReceiptPath(image.recipe.id, receipt)] = { immutable: true, value: receipt };
       }
       return changes;
     });

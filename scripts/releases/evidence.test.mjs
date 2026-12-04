@@ -11,23 +11,32 @@ const result = JSON.stringify([{ verificationResult: { statement: { predicate: a
 
 for (const separator of [':', '-']) test(`native provenance downloads unfiltered bundles and verifies policy (${separator})`, () => {
   let directory, verified = false;
+  const bundleName = `sha256${separator}${fingerprint}.jsonl`;
+  // On Windows a colon denotes an alternate stream, not a directory entry.
+  const syntheticListing = process.platform === 'win32' && separator === ':';
   const run = (_exe, args, options) => {
     if (args[1] === 'download') {
       assert.ok(isAbsolute(args[2]));
       assert.ok(!args.includes('--predicate-type'));
       directory = options.cwd;
-      writeFileSync(join(directory, `sha256${separator}${fingerprint}.jsonl`), '{}');
+      if (!syntheticListing) writeFileSync(join(directory, bundleName), '{}');
       return '';
     }
     verified = true;
-    assert.ok(existsSync(args[args.indexOf('--bundle') + 1]));
+    const bundlePath = args[args.indexOf('--bundle') + 1];
+    assert.equal(bundlePath, join(directory, bundleName));
+    if (!syntheticListing) assert.ok(existsSync(bundlePath));
     assert.equal(args[args.indexOf('--predicate-type') + 1], predicateType);
     assert.ok(args.includes('--deny-self-hosted-runners'));
     assert.equal(args[args.indexOf('--signer-workflow') + 1], 'example/repo/.github/workflows/ready-releases.yml');
     assert.equal(args[args.indexOf('--source-ref') + 1], 'refs/heads/main');
     return result;
   };
-  assert.equal(verifyProvenance('hosty.exe', receipt, 'example/repo', { run }).sourceCommit, source);
+  const listDirectory = syntheticListing ? observed => {
+    assert.equal(observed, directory);
+    return ['ignored.jsonl', bundleName];
+  } : undefined;
+  assert.equal(verifyProvenance('hosty.exe', receipt, 'example/repo', { run, listDirectory }).sourceCommit, source);
   assert.ok(verified);
   assert.ok(!existsSync(directory));
 });

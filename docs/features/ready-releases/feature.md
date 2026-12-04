@@ -1,6 +1,6 @@
 ---
 created: 2026-11-04
-updated: 2026-11-04
+updated: 2026-12-04
 summary: Verified immutable app releases, independent image selection, automatic daily feeds and manual stable promotion.
 ---
 
@@ -13,6 +13,8 @@ summary: Verified immutable app releases, independent image selection, automatic
 `distribution/release-publisher.json` declares app profiles, images and arbitrary feed IDs. `daily` is the automatic default for this distribution. `stable` appears only after an explicit promotion with stabilization evidence. A main merge is not a stable release.
 
 Each selected image builds on native Linux amd64 and arm64 runners. The merge step rejects missing or mismatched source/input/platform receipts before creating the candidate index. The publisher verifies the full anonymous-consumer image graph, configuration architecture, layer availability, signed input provenance, release assets and the complete manifest through the pinned Core admission validator. Version tags are non-overwriting compatibility aliases; released manifests use digests.
+
+When a required rebuild reproduces the same digest and input fingerprint, the publisher verifies the current build and the original signed receipt. It keeps the original receipt in immutable metadata, the release descriptor and the current-image pointer. A different receipt identity or missing original proof still blocks publication.
 
 The generated manifest uses `app.0.2`. The authoring manifest keeps `app.0.1` and its development profiles. Every production profile remains available; source-based production runtimes use a full commit pin. Assets and skill packages are retained beside the immutable manifest.
 
@@ -54,6 +56,7 @@ The 2026-11-04 rollout publishes version 0.94.0 through the public daily index a
 ## Testing Expectations
 
 - Run `node --test scripts/releases/*.test.mjs` for admission, corrupt/missing artifact, provenance, immutable metadata, promotion, recovery, no-op and digest-reuse regression coverage.
+- Cover a repeated API build alongside a changed web artifact: retain the original API proof, advance the candidate and daily feed, and reject mismatched or unverifiable retained evidence.
 - Run the repository's application checks and `node scripts/docs-index.mjs --check --base <target-ref>` for affected source and documentation.
 - Validate generated manifests through the pinned Core consumer validator, including every production profile.
 - Use a Core-managed child with separate data for installation/update acceptance; verify failed image resolution preserves the previous installation and a repeated update is a no-op. Finish the child through its owner.
