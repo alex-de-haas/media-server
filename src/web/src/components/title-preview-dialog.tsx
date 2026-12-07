@@ -20,6 +20,7 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { ErrorState } from "@/components/states";
 import { TrackTitleControl } from "@/components/track-title-control";
+import { MovieReleaseSearch } from "@/components/movie-release-search";
 
 /** What the caller already knows about the title — enough to render the dialog before the fetch lands. */
 export interface TitlePreviewTarget {
@@ -144,6 +145,9 @@ export function TitlePreviewDialog({
                 year={year}
                 posterUrl={posterUrl}
               />
+            )}
+            {target?.kind === "Movie" && detail && !detail.inLibrary && (
+              <MovieReleaseSearch movie={{ title, year, tmdbId: target.provider === "tmdb" ? target.providerId : null, imdbId: detail.imdbId }} />
             )}
             {detail?.trailerUrl && (
               <Button variant="outline" onClick={() => openExternal(detail.trailerUrl!)}>

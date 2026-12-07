@@ -1,6 +1,6 @@
 ---
 created: 2026-06-15
-updated: 2026-10-05
+updated: 2026-12-07
 summary: The staged ingest pipeline that carries an added torrent through identification, download, organization, probing and enrichment to playback.
 ---
 
@@ -19,8 +19,8 @@ The pipeline is an **ordered, extensible set of stages** operating on an ingest
 item. It is split into two phases:
 
 - **Acquisition (`ACQ`)** — decides *what* to download and hands a magnet/`.torrent`
-  plus a target catalog to Intake. No acquisition stage exists yet: an operator adds
-  the torrent. The stages are planned in
+  plus a target catalog to Intake. Operators add torrents directly or select a
+  release from [Torznab movie search](../torznab-search/feature.md). Automatic acquisition stages are planned in
   [watchlist and discovery](../watchlist-and-discovery/plan.md).
 - **Processing (`PROC`)** — turns an acquired download into a published library
   item. This is the v1 core.

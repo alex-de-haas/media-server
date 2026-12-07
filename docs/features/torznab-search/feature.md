@@ -1,0 +1,43 @@
+---
+created: 2026-12-07
+updated: 2026-12-07
+summary: Administrators search a Torznab indexer such as Jackett from a movie and send a selected release to a writable movie catalog.
+components: [src/api, src/web]
+---
+
+# Torznab Movie Search
+
+## Connect a source
+
+Set **Torznab indexer URL** (`TORZNAB_URL`) in the Hosty settings for Media Server.
+With Jackett, configure the trackers in Jackett and use the Torznab feed address of the
+desired indexer or group, for example
+`https://jackett.example/api/v2.0/indexers/my-indexer/results/torznab/`.
+Use an address reachable from the Media Server API service. Put the key in the separate
+secret **Torznab API key** (`TORZNAB_API_KEY`) setting. An anonymous source can leave it empty.
+The address takes no user information or query string. Jackett and other compatible
+providers use the same settings. One endpoint serves the instance.
+
+## Find and add a release
+
+Administrators can use **Find releases** on a movie detail page or in a movie preview
+opened from discovery, the calendar or search. The server reads the indexer's capabilities,
+uses a supported movie identifier (TMDb or IMDb), and falls back to a supported text search with
+the title and available year. Each result shows the release name, source and any available
+resolution, size and seeder count. The resolution is inferred from the release name.
+
+Select a release and a writable movie catalog to hand the torrent to the ordinary
+[torrent intake](../torrents-and-organizer/feature.md), including the catalog's seeding
+policy. Searches and selections are manual. Calendar tracking and reminders keep their
+existing behavior. The remaining automation is tracked in
+[Watchlist and Discovery](../watchlist-and-discovery/plan.md).
+
+The browser receives an opaque, temporary selection ID. The API resolves magnet links
+and torrent downloads served by the configured source. Downloads can redirect to a
+magnet or another URL on that origin. Searching again refreshes expired results.
+
+## Testing Expectations
+
+- Exercise capability negotiation, search fallback, Jackett RSS fields and optional metadata with fixture responses.
+- Test result expiry, restricted download links, invalid catalogs, and handing a validated selection to torrent intake.
+- Exercise the movie detail and preview actions, unavailable sources, an empty result set and manual selection.
