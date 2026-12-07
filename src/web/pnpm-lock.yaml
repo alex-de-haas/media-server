@@ -24,8 +24,8 @@ importers:
         specifier: ^3.2.2
         version: 3.2.2(react@19.3.1)
       '@hosty-sdk/app':
-        specifier: ^0.56.0
-        version: 0.56.0(@types/react@19.3.3)(next@16.4.6(@babel/core@7.29.7(supports-color@7.2.0))(@opentelemetry/api@1.10.0)(@playwright/test@1.65.1)(@types/node@26.6.11)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+        specifier: ^0.58.0
+        version: 0.58.0(@types/react@19.3.3)(next@16.4.6(@babel/core@7.29.7(supports-color@7.2.0))(@opentelemetry/api@1.10.0)(@playwright/test@1.65.1)(@types/node@26.6.11)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@opentelemetry/api':
         specifier: ^1.10.0
         version: 1.10.0
@@ -399,8 +399,8 @@ packages:
   '@floating-ui/utils@0.2.12':
     resolution: {integrity: sha512-HpCo8tmWzLVad5s2d19EhAz5zqrrQ6s69qd6moPMQvkOuSwDT1YgRfWSVuc4ennqrgv3OHppiOGMQ7oC13yIww==}
 
-  '@hosty-sdk/app@0.56.0':
-    resolution: {integrity: sha512-LJptNseLNwrazae5x2pcMFyyUGEJlQKzbw160cJbRLI14tk7QqWSvrLjWMoFYOexhl623H+JYZFQlj7DabBzVA==}
+  '@hosty-sdk/app@0.58.0':
+    resolution: {integrity: sha512-Zjgws+ue5VKSmJx+SLjKf+lH5r7Q9RTwmFZOlr9pbZrOZ1aiKE5S14AopWpuqFrG7TefF8HaHlx2RMuJNUIBZQ==}
     peerDependencies:
       next: ^16.4.5
       react: ^19.2.8
@@ -3669,7 +3669,7 @@ snapshots:
 
   '@floating-ui/utils@0.2.12': {}
 
-  '@hosty-sdk/app@0.56.0(@types/react@19.3.3)(next@16.4.6(@babel/core@7.29.7(supports-color@7.2.0))(@opentelemetry/api@1.10.0)(@playwright/test@1.65.1)(@types/node@26.6.11)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
+  '@hosty-sdk/app@0.58.0(@types/react@19.3.3)(next@16.4.6(@babel/core@7.29.7(supports-color@7.2.0))(@opentelemetry/api@1.10.0)(@playwright/test@1.65.1)(@types/node@26.6.11)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
     dependencies:
       '@noble/hashes': 2.4.0
       lucide-react: 1.82.0(@types/react@19.3.3)(react@19.3.1)
