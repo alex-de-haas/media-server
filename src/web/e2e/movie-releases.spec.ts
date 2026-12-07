@@ -31,7 +31,8 @@ test("an operator can choose a release from the preview and add it to a writable
   await page.getByRole("button", { name: "Find releases" }).click();
   const dialog = page.getByRole("dialog", { name: "Find releases" });
   await expect(dialog.getByText("Film Tracker · 1080p · 1.0 MB · 0 seeders")).toBeVisible();
-  await expect(dialog.getByRole("combobox", { name: "Destination catalog" })).toHaveText("Movies");
+  const destination = dialog.getByRole("combobox", { name: "Destination catalog" });
+  await expect(destination.getByText("Movies", { exact: true })).toBeVisible();
   const submit = dialog.getByRole("button", { name: "Add to downloads" });
   await expect(submit).toBeDisabled();
   await dialog.getByRole("radio", { name: /Arrival.2016/ }).check();
