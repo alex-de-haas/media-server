@@ -7,6 +7,7 @@ using MediaServer.Api.Groups;
 using MediaServer.Api.Configuration;
 using MediaServer.Api.Data;
 using MediaServer.Api.Diagnostics;
+using MediaServer.Api.Discovery;
 using HostySdk.App;
 using MediaServer.Api.Hosty;
 using MediaServer.Api.IO;
@@ -141,6 +142,10 @@ else
 builder.Services.AddHostedService<TorrentCoordinator>();
 builder.Services.AddHostedService<DownloadCleanupWorker>();
 builder.Services.AddScoped<TorrentService>();
+builder.Services.AddSingleton<ReleaseSelections>();
+builder.Services.AddHttpClient<IContentSource, TorznabSource>(client => client.Timeout = TimeSpan.FromSeconds(30))
+    .RemoveAllLoggers()
+    .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
 builder.Services.AddScoped<DownloadFileService>();
 builder.Services.AddScoped<DownloadDeletionService>();
 
@@ -610,6 +615,7 @@ app.MapGet("/health", () => Results.Ok(new { status = "ok" }));
 
 app.MapCatalogEndpoints();
 app.MapTorrentEndpoints();
+app.MapDiscoveryEndpoints();
 app.MapTemporaryDownloadEndpoints();
 app.MapTranscodeEndpoints();
 app.MapIngestEndpoints();

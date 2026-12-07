@@ -1,6 +1,6 @@
 ---
 created: 2026-07-25
-updated: 2026-07-25
+updated: 2026-12-07
 summary: A dialog that describes titles the instance does not hold, from recommendations, the calendar and search.
 ---
 
@@ -12,10 +12,9 @@ the release calendar and in the tracked drawer, and the TMDb search results in "
 title". Before it, an unfamiliar name on those surfaces could only be tracked blind or
 looked up on TMDb in another tab.
 
-Acquisition is not part of it, as everywhere else: the actions are Track/remind, Not
-interested, and — when the title turns out to be held after all — a link to its library
-page. See [Watchlist and discovery](../watchlist-and-discovery/plan.md) and
-[Recommendation providers](../recommendation-providers/feature.md).
+The preview offers tracking, reminders, discovery feedback, and a link to any library copy.
+Administrators can also [find releases for a movie](../torznab-search/feature.md).
+See [Recommendation providers](../recommendation-providers/feature.md).
 
 ## The dialog
 

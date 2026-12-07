@@ -527,6 +527,22 @@ export interface TitlePreview {
   mediaItemId: string | null;
 }
 
+export interface MovieRelease {
+  id: string;
+  title: string;
+  source: string;
+  quality: string | null;
+  sizeBytes: number | null;
+  seeders: number | null;
+}
+
+export interface ReleaseSearchMovie {
+  title: string;
+  year?: number | null;
+  tmdbId?: string | null;
+  imdbId?: string | null;
+}
+
 // One artwork candidate an item holds. `language` is the provider's tag for the language of the text
 // printed on the image — null when it carries none, which is what makes a poster hard to identify and a
 // backdrop good. `selected` marks the one the surfaces show today, `pinned` the operator's own choice.
@@ -1028,6 +1044,15 @@ export const mediaServer = {
   listActiveCatalogRefreshes: () => apiJson<CatalogRefreshJob[]>(`${BASE}/catalogs/refresh-metadata/active`),
 
   listDownloads: () => apiJson<Download[]>(`${BASE}/torrents`),
+  searchMovieReleases: ({ title, year, tmdbId, imdbId }: ReleaseSearchMovie, signal?: AbortSignal) => {
+    const query = new URLSearchParams({ title });
+    if (year != null) query.set("year", String(year));
+    if (tmdbId) query.set("tmdbId", tmdbId);
+    if (imdbId) query.set("imdbId", imdbId);
+    return apiJson<{ configured: boolean; releases: MovieRelease[] }>(`${BASE}/discovery/releases?${query}`, { signal });
+  },
+  grabMovieRelease: (releaseId: string, catalogId: string) =>
+    send(`/discovery/releases/${encodeURIComponent(releaseId)}/grab`, "POST", { catalogId }),
   getVpnStatus: () => apiJson<VpnStatus | null>(`${BASE}/vpn`),
   listVpnProfiles: () => apiJson<VpnProfiles | null>(`${BASE}/vpn/profiles`),
   // 202: the engine records the choice and switches in the background. The status it returns is still the

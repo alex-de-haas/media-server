@@ -1,21 +1,20 @@
 ---
 status: Draft
 created: 2026-06-15
-updated: 2026-10-05
+updated: 2026-12-07
 summary: Acquisition stages that search content sources for watchlist titles, score releases and hand the best one to Intake.
 ---
 
 # Watchlist and Discovery
 
-> Future scope (M5), **acquisition layer**. This draft documents the design seams
-> reserved now; the implementation is deferred. Custom content-source providers
-> are preferred over a generic indexer protocol.
+> M5 **watchlist acquisition**. [Torznab movie search](../torznab-search/feature.md)
+> supplies interactive search and manual intake. This draft covers automating
+> that decision for monitored titles.
 >
 > The tracking substrate this builds on — the per-user watchlist, the typed
 > release schedule, and the release calendar/notifications — is specified
 > separately and comes first in [Release tracking](../release-tracking/feature.md). This doc
-> covers only what tracking does **not**: searching content sources, matching and
-> scoring releases, and grabbing the best one into `Intake`.
+> covers the remaining watchlist settings, release scoring, and selection for `Intake`.
 
 ## Description
 
@@ -35,8 +34,8 @@ flowchart LR
 
 ## Content Sources
 
-- `IContentSource` is **provider-agnostic** (not tied to Torznab). Each source is
-  a custom provider implementing search, capabilities, and release parsing.
+- The first implementation of `IContentSource` is the Torznab movie source,
+  compatible with Jackett. Automatic acquisition extends the source contract for series.
 - Sources return candidate releases (title, year, `SxxEyy`, resolution, quality,
   size, seeders) for matching.
 
@@ -78,7 +77,8 @@ flowchart LR
   `Intake` without changing processing ([domain model](../domain-model/feature.md)).
 - Release tracking already provides the per-user watchlist, the typed release schedule and the
   release calendar this plan builds on.
-- `IContentSource` and the acquisition entities below are not in the code yet.
+- Interactive movie search uses `IContentSource`. The acquisition entities below
+  describe the remaining watchlist work.
 - Acquisition stages are designed to use the same `IPipelineStage` contract, ordered before `Intake` via
   `Order` and operate on watchlist and release entities. They do not extend `IngestStage`, because
   an `IngestItem` only exists once acquisition hands a torrent to `Intake`; stage ordering therefore
@@ -103,9 +103,10 @@ CreatedAt.
 **ContentSourceConfig** *(acquisition)*: Id, Name, Type, Config (JSON without raw
 secrets), SecretRefs (JSON references to Hosty-managed secrets), Enabled.
 
-### Contract: IContentSource
+### Target source contract for automated acquisition
 
-Provider-agnostic (not Torznab-specific); each source is a custom implementation.
+The existing movie source exposes search and selection resolution. This sketch
+adds media kind and episode criteria for automated acquisition:
 
 ```csharp
 public interface IContentSource
@@ -133,8 +134,8 @@ grabs the best (or queues for approval), and hands the result to the pipeline's
 
 ## Deliverables
 
-- [ ] D1. `IContentSource` with a first custom content-source provider: search, capabilities and
-      release parsing.
+- [x] D1. `IContentSource` with a first custom content-source provider: search, capabilities and
+      release parsing. See [Torznab movie search](../torznab-search/feature.md).
 - [ ] D2. Watchlist acquisition settings — target catalog and quality preferences — and series
       monitoring of whole shows, seasons or future episodes.
 - [ ] D3. Release matching and scoring against the watchlist item and its quality preferences.

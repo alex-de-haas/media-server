@@ -1,0 +1,73 @@
+namespace MediaServer.Api.Discovery;
+
+public sealed record ReleaseResult(Guid Id, string Title, string Source, string? Quality, long? SizeBytes, int? Seeders);
+
+/// <summary>Short-lived, server-side selections. Download links can contain provider credentials.</summary>
+internal sealed class ReleaseSelections(TimeProvider clock)
+{
+    internal static readonly TimeSpan Lifetime = TimeSpan.FromMinutes(15);
+    internal const int Capacity = 1024;
+    private readonly Dictionary<Guid, Selection> _byId = new();
+    private readonly Dictionary<Uri, LinkedListNode<Selection>> _byUri = new();
+    private readonly LinkedList<Selection> _oldestFirst = new();
+    private readonly object _sync = new();
+
+    internal IReadOnlyList<ReleaseResult> Remember(IReadOnlyList<FoundRelease> releases)
+    {
+        lock (_sync)
+        {
+            var now = clock.GetUtcNow();
+            RemoveExpired(now);
+            List<ReleaseResult> results = [];
+            foreach (var release in releases.DistinctBy(release => release.DownloadUri).Take(100))
+            {
+                if (_byUri.TryGetValue(release.DownloadUri, out var node))
+                {
+                    _oldestFirst.Remove(node);
+                    _oldestFirst.AddLast(node);
+                    node.Value.ExpiresAt = now + Lifetime;
+                }
+                else
+                {
+                    if (_byId.Count == Capacity) RemoveOldest();
+                    node = _oldestFirst.AddLast(new Selection(release, now + Lifetime));
+                    _byId.Add(node.Value.Id, node.Value);
+                    _byUri.Add(release.DownloadUri, node);
+                }
+                results.Add(new(node.Value.Id, release.Title, release.Source, release.Quality, release.SizeBytes, release.Seeders));
+            }
+            return results;
+        }
+    }
+
+    internal Selection? Find(Guid id)
+    {
+        lock (_sync)
+        {
+            RemoveExpired(clock.GetUtcNow());
+            return _byId.GetValueOrDefault(id);
+        }
+    }
+
+    private void RemoveExpired(DateTimeOffset now)
+    {
+        while (_oldestFirst.First is { } first && first.Value.ExpiresAt <= now) RemoveOldest();
+    }
+
+    private void RemoveOldest()
+    {
+        var oldest = _oldestFirst.First!.Value;
+        _oldestFirst.RemoveFirst();
+        _byId.Remove(oldest.Id);
+        _byUri.Remove(oldest.Release.DownloadUri);
+    }
+
+    internal sealed class Selection(FoundRelease release, DateTimeOffset expiresAt)
+    {
+        internal Guid Id { get; } = Guid.NewGuid();
+        internal FoundRelease Release { get; } = release;
+        internal DateTimeOffset ExpiresAt { get; set; } = expiresAt;
+        internal SemaphoreSlim GrabGate { get; } = new(1, 1);
+        internal (Guid CatalogId, Guid DownloadId)? Grabbed { get; set; }
+    }
+}

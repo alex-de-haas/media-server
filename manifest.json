@@ -3,7 +3,7 @@
   "id": "com.haas.media-server",
   "name": "Media Server",
   "description": "Self-hosted media server: torrent ingest, automatic organize/identify/probe, and a Jellyfin-compatible streaming surface for native clients (Infuse).",
-  "version": "0.98.1",
+  "version": "0.99.0",
   "source": {
     "type": "git",
     "repository": "https://github.com/alex-de-haas/media-server.git",
@@ -251,6 +251,21 @@
     }
   },
   "settings": [
+    {
+      "key": "TORZNAB_URL",
+      "type": "string",
+      "required": false,
+      "label": "Torznab indexer URL",
+      "description": "Optional Torznab feed or API URL for movie release search. In Jackett, copy the Torznab feed URL for a configured indexer. Enter the API key separately."
+    },
+    {
+      "key": "TORZNAB_API_KEY",
+      "type": "string",
+      "secret": true,
+      "required": false,
+      "label": "Torznab API key",
+      "description": "API key for Jackett or the configured Torznab indexer. Leave empty for sources that allow anonymous search."
+    },
     {
       "key": "TMDB_API_KEY",
       "type": "string",

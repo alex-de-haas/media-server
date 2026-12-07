@@ -50,9 +50,7 @@ public sealed class TorrentService(
         var existing = await database.Downloads.FirstOrDefaultAsync(candidate => candidate.InfoHash == descriptor.InfoHash, cancellationToken);
         if (existing is not null)
         {
-            var managed = await database.IngestItems
-                .AnyAsync(item => item.DownloadId == existing.Id && item.Status != IngestStatus.Failed, cancellationToken);
-            if (managed)
+            if (await IsActivelyManagedAsync(existing.Id, cancellationToken))
             {
                 throw new TorrentRequestException("This torrent is already being managed.");
             }
@@ -136,6 +134,9 @@ public sealed class TorrentService(
 
         return DownloadResponse.From(download, engine.GetSnapshot(download.InfoHash));
     }
+
+    internal Task<bool> IsActivelyManagedAsync(Guid downloadId, CancellationToken cancellationToken) =>
+        database.IngestItems.AnyAsync(item => item.DownloadId == downloadId && item.Status != IngestStatus.Failed, cancellationToken);
 
     public async Task<IReadOnlyList<DownloadResponse>> ListAsync(CancellationToken cancellationToken)
     {

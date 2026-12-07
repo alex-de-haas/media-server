@@ -27,6 +27,7 @@ import { useTrackedTitle } from "@/components/track-title-control";
 import { MoveToCatalogDialog } from "@/components/move-to-catalog-dialog";
 import { ApiError } from "@/lib/api";
 import { MovieWatchHistory } from "@/components/movie-watch-history";
+import { MovieReleaseSearch } from "@/components/movie-release-search";
 import { RelatedMovies } from "@/components/related-movies";
 import { ReminderDialog } from "@/components/reminder-dialog";
 import { WatchTimeDialog } from "@/components/watch-time-dialog";
@@ -90,7 +91,12 @@ export function MediaDetail({ id, backHref, backLabel }: { id: string; backHref:
     <div className="flex flex-col gap-6">
       <div className="flex items-center justify-between gap-2">
         <BackLink href={backHref} label={backLabel} />
-        <ItemActions item={item} backHref={backHref} deleteReason={deleteReason} onDeleteRequest={setDeleteReason} />
+        <div className="flex items-center gap-2">
+          {item.kind === "Movie" && !item.removedAt && (
+            <MovieReleaseSearch movie={item} catalogId={item.catalogId} />
+          )}
+          <ItemActions item={item} backHref={backHref} deleteReason={deleteReason} onDeleteRequest={setDeleteReason} />
+        </div>
       </div>
       <Hero item={item} />
       {!item.removedAt && <TitleAvailability id={item.id} />}
