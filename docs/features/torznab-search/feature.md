@@ -1,6 +1,6 @@
 ---
 created: 2026-12-07
-updated: 2026-12-07
+updated: 2026-12-08
 summary: Administrators search a Torznab indexer such as Jackett from a movie and send a selected release to a writable movie catalog.
 components: [src/api, src/web]
 ---
@@ -23,7 +23,12 @@ providers use the same settings. One endpoint serves the instance.
 Administrators can use **Find releases** on a movie detail page or in a movie preview
 opened from discovery, the calendar or search. The server reads the indexer's capabilities,
 uses a supported movie identifier (TMDb or IMDb), and falls back to a supported text search with
-the title and available year. Each result shows the release name, source and any available
+the title and available year. If the indexer advertises the Movies category, the server
+tries these searches in that category first. If they return no releases, it repeats them
+without a category filter. Indexers that omit the Movies category are searched without
+the filter from the start.
+
+Each result shows the release name, source and any available
 resolution, size and seeder count. The resolution is inferred from the release name.
 
 Select a release and a writable movie catalog to hand the torrent to the ordinary
@@ -39,5 +44,6 @@ magnet or another URL on that origin. Searching again refreshes expired results.
 ## Testing Expectations
 
 - Exercise capability negotiation, search fallback, Jackett RSS fields and optional metadata with fixture responses.
+- Verify that an empty Movies category triggers an unfiltered search and a match in the category stops the search.
 - Test result expiry, restricted download links, invalid catalogs, and handing a validated selection to torrent intake.
 - Exercise the movie detail and preview actions, unavailable sources, an empty result set and manual selection.

@@ -17,6 +17,7 @@ public sealed class TorznabSourceTests
         </searching><categories><category id="2000" name="Movies"/></categories></caps>
         """;
     private const string Empty = "<rss><channel><title>Example</title></channel></rss>";
+    private const string Match = "<rss><channel><item><title>Film</title><link>/dl/film</link></item></channel></rss>";
 
     [Fact]
     public async Task Jackett_capabilities_and_movie_id_return_release_metadata_and_deduplicate_links()
@@ -66,15 +67,16 @@ public sealed class TorznabSourceTests
     [Fact]
     public async Task Empty_id_search_falls_back_to_supported_movie_title_and_year()
     {
-        var (source, handler) = Source(Endpoint + "/api", Xml(Caps), Xml(Empty), Xml(Empty));
+        var (source, handler) = Source(Endpoint + "/api", Xml(Caps), Xml(Empty), Xml(Match));
 
-        Assert.Empty(await source.SearchAsync("Léon & Co", 1994, 101, null, default));
+        Assert.Single(await source.SearchAsync("Léon & Co", 1994, 101, null, default));
 
         Assert.Equal(3, handler.Requests.Count);
         var fallback = handler.Requests[2];
         Assert.Equal("movie", Param(fallback, "t"));
         Assert.Equal("Léon & Co", Param(fallback, "q"));
         Assert.Equal("1994", Param(fallback, "year"));
+        Assert.Equal("2000", Param(fallback, "cat"));
         Assert.Null(Param(fallback, "tmdbid"));
     }
 
@@ -93,16 +95,47 @@ public sealed class TorznabSourceTests
     }
 
     [Fact]
-    public async Task Tries_tmdb_then_imdb_then_title_when_no_matches_are_found()
+    public async Task Tries_tmdb_then_imdb_then_title_in_each_category_pass()
     {
-        var (source, handler) = Source(Endpoint, Xml(Caps), Xml(Empty), Xml(Empty), Xml(Empty));
+        var (source, handler) = Source(Endpoint, Xml(Caps), Xml(Empty), Xml(Empty), Xml(Empty),
+            Xml(Empty), Xml(Empty), Xml(Empty));
         Assert.Empty(await source.SearchAsync("Film", 1993, 10, "tt0107290", default));
-        Assert.Equal(4, handler.Requests.Count);
-        Assert.Equal("10", Param(handler.Requests[1], "tmdbid"));
-        Assert.Null(Param(handler.Requests[2], "tmdbid"));
-        Assert.Equal("0107290", Param(handler.Requests[2], "imdbid"));
-        Assert.Null(Param(handler.Requests[3], "imdbid"));
-        Assert.Equal("Film", Param(handler.Requests[3], "q"));
+        Assert.Equal("caps", Param(handler.Requests[0], "t"));
+        var searches = handler.Requests.Skip(1).ToArray();
+        Assert.Equal(new string?[] { "2000", "2000", "2000", null, null, null }, searches.Select(u => Param(u, "cat")));
+        foreach (var pass in searches.Chunk(3))
+        {
+            Assert.Equal("10", Param(pass[0], "tmdbid"));
+            Assert.Null(Param(pass[0], "q"));
+            Assert.Null(Param(pass[1], "tmdbid"));
+            Assert.Equal("0107290", Param(pass[1], "imdbid"));
+            Assert.Null(Param(pass[2], "imdbid"));
+            Assert.Equal("Film", Param(pass[2], "q"));
+            Assert.Equal("1993", Param(pass[2], "year"));
+        }
+    }
+
+    [Theory]
+    [InlineData("<movie-search available='yes' supportedParams='imdbid'/>", "movie", "imdbid", "0107290")]
+    [InlineData("<search available='yes'/>", "search", "q", "Film 1993")]
+    public async Task Returns_release_from_indexer_that_only_finds_it_without_category(
+        string mode, string type, string parameter, string value)
+    {
+        var caps = $"<caps><limits max='12'/><searching>{mode}</searching><categories><category id='2000'/></categories></caps>";
+        var (source, handler) = Source(Endpoint, Xml(caps), Xml(Empty), Xml(Match));
+
+        var release = Assert.Single(await source.SearchAsync("Film", 1993, 10, "tt0107290", default));
+
+        Assert.Equal("Film", release.Title);
+        Assert.Equal(3, handler.Requests.Count);
+        Assert.Equal("2000", Param(handler.Requests[1], "cat"));
+        Assert.Null(Param(handler.Requests[2], "cat"));
+        Assert.All(handler.Requests.Skip(1), uri =>
+        {
+            Assert.Equal(type, Param(uri, "t"));
+            Assert.Equal(value, Param(uri, parameter));
+            Assert.Equal("12", Param(uri, "limit"));
+        });
     }
 
     [Theory]
@@ -123,6 +156,8 @@ public sealed class TorznabSourceTests
 
         await source.SearchAsync("Film", 2020, 123, "tt0000123", default);
 
+        Assert.Equal(2, handler.Requests.Count);
+        Assert.Null(Param(handler.Requests[1], "cat"));
         Assert.Equal("/api.php", handler.Requests[0].AbsolutePath);
         Assert.Equal("search", Param(handler.Requests[1], "t"));
         Assert.Equal("Film 2020", Param(handler.Requests[1], "q"));

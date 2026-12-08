@@ -63,14 +63,26 @@ public sealed partial class TorznabSource(HttpClient http, IConfiguration config
         if (caps.Name.LocalName != "caps")
             throw new ContentSourceException("The Torznab source returned invalid capabilities.");
 
+        if (caps.Element("categories")?.Elements("category").Any(c => (string?)c.Attribute("id") == "2000") == true)
+        {
+            var matches = await SearchMovieAsync(caps, title, year, tmdbId, imdbId, category: "2000", ct);
+            if (matches.Count > 0) return matches;
+        }
+
+        return await SearchMovieAsync(caps, title, year, tmdbId, imdbId, category: null, ct);
+    }
+
+    private async Task<IReadOnlyList<FoundRelease>> SearchMovieAsync(XElement caps, string title, int? year,
+        int? tmdbId, string? imdbId, string? category, CancellationToken ct)
+    {
         var searching = caps.Element("searching");
         var movie = searching?.Element("movie-search");
         var general = searching?.Element("search");
         var query = new Dictionary<string, string?> { ["limit"] = MaxResults.ToString(CultureInfo.InvariantCulture) };
         if (int.TryParse((string?)caps.Element("limits")?.Attribute("max"), out var max) && max > 0 && max < MaxResults)
             query["limit"] = max.ToString(CultureInfo.InvariantCulture);
-        if (caps.Element("categories")?.Elements("category").Any(c => (string?)c.Attribute("id") == "2000") == true)
-            query["cat"] = "2000";
+        if (category != null)
+            query["cat"] = category;
 
         var movieIds = new (string Name, string? Value)[]
         {
