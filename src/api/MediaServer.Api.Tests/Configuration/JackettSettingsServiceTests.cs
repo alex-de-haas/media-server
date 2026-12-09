@@ -28,6 +28,8 @@ public sealed class JackettSettingsServiceTests : IDisposable
     private readonly HttpClient _http;
     private readonly DirectoryHandler _directory = new();
     private bool _failSecretWrite;
+    private string? _undeletableKey;
+    private Func<Task>? _afterSecretWrite;
 
     public JackettSettingsServiceTests()
     {
@@ -41,10 +43,17 @@ public sealed class JackettSettingsServiceTests : IDisposable
             {
                 _keys[name] = key;
                 if (_failSecretWrite) throw new CoreSecretsUnavailableException("Uncertain write.");
-                return Task.CompletedTask;
+                return _afterSecretWrite?.Invoke() ?? Task.CompletedTask;
             });
         secrets.DeleteSecretAsync(Arg<string>.Any(), Arg<CancellationToken>.Any())
-            .Returns((string name, CancellationToken _) => { _keys.Remove(name); return Task.CompletedTask; });
+            .Returns((string name, CancellationToken _) =>
+            {
+                if (name == _undeletableKey) throw new CoreSecretsUnavailableException("Temporary delete failure.");
+                _keys.Remove(name);
+                return Task.CompletedTask;
+            });
+        secrets.ListSecretKeysAsync(Arg<CancellationToken>.Any())
+            .Returns((CancellationToken _) => Task.FromResult<IReadOnlyList<string>>(_keys.Keys.ToArray()));
         _secrets = secrets.Instance();
     }
 
@@ -144,6 +153,64 @@ public sealed class JackettSettingsServiceTests : IDisposable
         Assert.Equal(Address + "/", current.BaseUrl.AbsoluteUri);
         Assert.Equal(FixtureKey, Assert.Single(_keys).Value);
         Assert.True(current.All);
+    }
+
+    [Fact]
+    public async Task Reconciliation_after_restart_retries_failed_deletes_and_recovers_an_interrupted_save()
+    {
+        await using (var db = OpenDatabase())
+        {
+            await db.Database.MigrateAsync();
+            var service = Service(db);
+            await service.SaveAsync(new(Address, FixtureKey, true, []), default);
+            _undeletableKey = Assert.Single(_keys).Key;
+            await service.SaveAsync(new(Address, "fixture-current", true, []), default);
+            Assert.Equal(2, _keys.Count);
+        }
+
+        // Core accepted this write before the previous process exited, prior to SQLite commit.
+        var abandoned = "jackett.connection." + Guid.NewGuid().ToString("N");
+        _keys.Add(abandoned, "fixture-abandoned");
+        var unrelated = new[] { "other.connection." + new string('a', 32), abandoned + ".backup",
+            "jackett.connection.short", "jackett.connection." + new string('A', 32) };
+        foreach (var name in unrelated) _keys.Add(name, "unrelated");
+
+        await using var reopened = OpenDatabase();
+        var restarted = Service(reopened);
+        await Assert.ThrowsAsync<CoreSecretsUnavailableException>(() => restarted.ReconcileCredentialsAsync(default));
+        _undeletableKey = null;
+        await restarted.ReconcileCredentialsAsync(default);
+        await restarted.ReconcileCredentialsAsync(default);
+        Assert.All(unrelated, name => Assert.Equal("unrelated", _keys[name]));
+        Assert.Equal("fixture-current", (await restarted.GetConnectionAsync(default))!.ApiKey);
+        Assert.Equal(unrelated.Length + 1, _keys.Count);
+    }
+
+    [Fact]
+    public async Task Reconciliation_spares_a_key_that_another_request_is_still_staging()
+    {
+        await using var writer = OpenDatabase();
+        await writer.Database.MigrateAsync();
+        var service = Service(writer);
+        await service.SaveAsync(new(Address, FixtureKey, true, []), default);
+        var staged = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _afterSecretWrite = () => { staged.TrySetResult(); return resume.Task; };
+        var rotation = service.SaveAsync(new(Address, "fixture-staged", true, []), default);
+        try
+        {
+            await staged.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await using var observer = OpenDatabase();
+            await Service(observer).ReconcileCredentialsAsync(default);
+            Assert.Equal(2, _keys.Count);
+        }
+        finally
+        {
+            resume.TrySetResult();
+            await rotation;
+        }
+        Assert.Equal("fixture-staged", (await service.GetConnectionAsync(default))!.ApiKey);
+        Assert.Equal("fixture-staged", Assert.Single(_keys).Value);
     }
 
     [Theory]

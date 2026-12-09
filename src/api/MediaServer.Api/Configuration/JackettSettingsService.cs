@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using MediaServer.Api.Data;
 using MediaServer.Api.Discovery;
 using MediaServer.Api.Hosty;
@@ -17,6 +18,11 @@ internal sealed class InvalidJackettSettingsException(string message) : Exceptio
 public sealed class JackettSettingsService(MediaServerDbContext database, IHostyCoreSecrets secrets, JackettClient jackett,
     IConfiguration configuration, ILogger<JackettSettingsService> logger)
 {
+    private const string SecretPrefix = "jackett.connection.";
+    // One API process owns this app's data. Revisions are unique and never reused.
+    // All scoped settings services and the cleanup worker must see the same staging set.
+    private static readonly ConcurrentDictionary<string, byte> Staging = new(StringComparer.Ordinal);
+
     private IQueryable<JackettSettings> Current => database.JackettSettings.AsNoTracking()
         .Where(settings => settings.Id == JackettSettings.SingletonId);
 
@@ -72,6 +78,7 @@ public sealed class JackettSettingsService(MediaServerDbContext database, IHosty
         JackettSettings saved;
         string? oldRevision;
         bool committing = false;
+        if (newRevision is not null) Staging.TryAdd(SecretName(newRevision), 0);
         try
         {
             // Staging a new secret under a fresh name preserves the old connection on failure.
@@ -99,6 +106,10 @@ public sealed class JackettSettingsService(MediaServerDbContext database, IHosty
         {
             await TryDeleteKeyAsync(newRevision);
             throw;
+        }
+        finally
+        {
+            if (newRevision is not null) Staging.TryRemove(SecretName(newRevision), out _);
         }
         if (newRevision is not null && oldRevision is not null) await TryDeleteKeyAsync(oldRevision);
         return Response(saved, hasKey: true);
@@ -130,7 +141,24 @@ public sealed class JackettSettingsService(MediaServerDbContext database, IHosty
         saved is not null && string.Equals(saved.BaseUrl, address.AbsoluteUri, StringComparison.Ordinal)
             ? saved : throw new InvalidJackettSettingsException("Enter the API key for this Jackett server.");
 
-    private static string SecretName(string revision) => $"jackett.connection.{revision}";
+    private static string SecretName(string revision) => SecretPrefix + revision;
+
+    internal async Task ReconcileCredentialsAsync(CancellationToken ct)
+    {
+        // Order matters: once Core has listed a revision, it must already have been staged.
+        // Exclude ongoing saves before reading SQLite. Every remaining candidate has either
+        // failed, committed, or survived a previous process's exit.
+        var names = await secrets.ListSecretKeysAsync(ct);
+        var candidates = names.Where(name => name.Length == SecretPrefix.Length + 32
+            && name.StartsWith(SecretPrefix, StringComparison.Ordinal)
+            && name.AsSpan(SecretPrefix.Length).IndexOfAnyExcept("0123456789abcdef") < 0
+            && !Staging.ContainsKey(name)).ToArray();
+        if (candidates.Length == 0) return;
+        var activeRevision = await Current.Select(settings => settings.CredentialRevision).SingleOrDefaultAsync(ct);
+        var activeKey = activeRevision is null ? null : SecretName(activeRevision);
+        foreach (var name in candidates)
+            if (name != activeKey) await secrets.DeleteSecretAsync(name, ct);
+    }
 
     private async Task<string> ReadKeyAsync(JackettSettings saved, CancellationToken ct) =>
         await secrets.GetSecretAsync(SecretName(saved.CredentialRevision), ct)

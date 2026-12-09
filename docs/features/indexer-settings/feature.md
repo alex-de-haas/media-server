@@ -29,3 +29,5 @@ previous Hosty Torznab settings apply until you save the first Jackett connectio
   trackers, and the download of a release through its original source.
 - Verify admin access on every settings endpoint and check that the browser never
   receives the stored key.
+- Interrupt a key change and verify that cleanup removes abandoned Jackett keys
+  while preserving the saved connection and a replacement in progress.

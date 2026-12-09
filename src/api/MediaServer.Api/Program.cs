@@ -62,6 +62,7 @@ builder.Services.AddSingleton(settings);
 // Operator-editable settings persisted in the DB (e.g. custom release groups stripped before identify).
 builder.Services.AddScoped<AppSettingsService>();
 builder.Services.AddScoped<JackettSettingsService>();
+builder.Services.AddHostedService<JackettCredentialCleanupWorker>();
 
 // Signed URL tokens for the media/image URLs handed to AVPlayer, which will not attach an
 // Authorization header to the ranged requests it issues itself. The key is persisted under the app
