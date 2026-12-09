@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import HTTPTypes
 import OpenAPIRuntime
@@ -19,6 +20,9 @@ private final class StubTransport: HTTPTransport, ClientTransport, @unchecked Se
 
     init(_ answers: [String: [Answer]]) {
         self.answers = answers
+        if self.answers["/api/core/status"] == nil {
+            self.answers["/api/core/status"] = [(200, #"{"component":"hosty-core","status":"running","version":"0.119.0"}"#)]
+        }
     }
 
     convenience init(single answers: [String: Answer]) {
@@ -349,6 +353,56 @@ struct PairingClientTests {
             == "https://media.example")
     }
 
+    @Test("Hosty protocol 2 exchanges the code with the registered web service and its matching proof")
+    func proofBoundAppCode() async throws {
+        let transport = StubTransport(single: [
+            "/api/auth/apps/protocol": (200, #"{"version":2,"sessionContinuityVersion":1}"#),
+            "/api/apps": (200, #"""
+                {"apps":[{"id":"com.haas.media-server","endpoints":[
+                    {"key":"jellyfin","public":true,"publicOrigin":"https://media.example"},
+                    {"key":"ui","public":true,"publicOrigin":"https://media-ui.example","url":"http://127.0.0.1:8080"}
+                ]}]}
+                """#),
+            "/api/auth/apps/authorize": (200, #"{"code":"one-time-code"}"#),
+            "/api/auth/app-code": (200, #"{"accessToken":"app-token","expiresInSeconds":604800,"activeUntil":null}"#),
+        ])
+        let result = try await PairingClient(transport: transport).exchange(
+            core: core, appId: "com.haas.media-server", redirectUri: server, coreToken: "core-token")
+
+        #expect(result.accessToken == "app-token")
+        #expect(result.expiresAt.timeIntervalSinceNow > 604790)
+        let authorization = try #require(transport.body(forPath: "/api/auth/apps/authorize"))
+        let redemption = try #require(transport.body(forPath: "/api/auth/app-code"))
+        let verifier = try #require(redemption["codeVerifier"] as? String)
+        let challenge = Data(SHA256.hash(data: Data(verifier.utf8))).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+        #expect(verifier.utf8.count == 43)
+        #expect(authorization["codeChallenge"] as? String == challenge)
+        #expect(authorization["codeChallengeMethod"] as? String == "S256")
+        #expect(authorization["redirectUri"] as? String == "https://media-ui.example")
+        #expect(redemption["code"] as? String == "one-time-code")
+        #expect(transport.header("Authorization", forPath: "/api/auth/apps/authorize") == "Bearer core-token")
+        #expect(transport.header("Authorization", forPath: "/api/auth/app-code") == nil)
+        #expect(transport.header("Origin", forPath: "/api/auth/app-code") == "https://media-ui.example")
+        #expect(transport.requests.last?.url?.host == "media-ui.example")
+        #expect(!transport.requests.contains { $0.url?.path == "/api/auth/apps/token" })
+    }
+
+    @Test("A missing protocol route on modern Core does not downgrade the sign-in")
+    func noUnverifiedLegacyExchange() async {
+        let transport = StubTransport(single: [
+            "/api/core/status": (200, #"{"component":"hosty-core","status":"running","version":"0.193.3"}"#),
+        ])
+        await #expect(throws: PairingError.server(
+            code: "app_auth_protocol_unavailable", message: "Could not verify the Hosty sign-in protocol.")) {
+            try await PairingClient(transport: transport).exchange(
+                core: core, appId: "com.haas.media-server", redirectUri: server, coreToken: "core-token")
+        }
+        #expect(!transport.requests.contains { $0.value(forHTTPHeaderField: "Authorization") != nil })
+    }
+
     @Test("A user not assigned to the app is a permission answer, not a network one")
     func notAssigned() async {
         let transport = StubTransport(single: [
@@ -645,6 +699,26 @@ struct PairingSessionTests {
         if case .paired = subject.state {} else {
             Issue.record("Expected to stay paired, got \(subject.state)")
         }
+    }
+
+    @Test("Signing out clears the pairing and immediately allows a new sign-in")
+    func signOutAllowsPairingAgain() async throws {
+        let store = InMemoryCredentialStore()
+        let subject = session(
+            happyServer(polls: [(200, #"{"status":"approved","token":"core-token"}"#)]),
+            store: store)
+        subject.start(address: "media.example")
+        await settle(subject)
+        try #require(store.load() != nil)
+
+        subject.unpair()
+
+        #expect(subject.state == .idle)
+        #expect(store.load() == nil)
+
+        subject.start(address: "media.example")
+        await settle(subject)
+        #expect(store.load() != nil)
     }
 
     @Test("A server with no Core origin says so rather than reading as malformed")

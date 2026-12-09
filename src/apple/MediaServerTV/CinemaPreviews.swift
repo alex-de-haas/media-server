@@ -78,7 +78,6 @@ struct CinemaPreview: View {
                              appId: "preview", coreOrigin: URL(string: "https://preview.invalid")!, coreToken: "",
                              identity: AppIdentity(accessToken: "", expiresAt: .distantFuture)),
         store: InMemoryCredentialStore(), transport: CinemaPreviewTransport())
-    @State private var pairing = PairingSession(store: InMemoryCredentialStore())
 
     var body: some View {
         Group {
@@ -88,7 +87,7 @@ struct CinemaPreview: View {
                               loader: session.artwork, playback: PlaybackService(session: session))
                 }
             } else {
-                LibraryView(session: session, pairing: pairing)
+                LibraryView(session: session)
             }
         }
             .preferredColorScheme(ProcessInfo.processInfo.arguments.contains("--preview-light") ? .light : nil)

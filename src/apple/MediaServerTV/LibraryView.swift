@@ -9,16 +9,14 @@ import SwiftUI
 struct LibraryView: View {
     private enum TabID: Hashable { case home, movies, series, groups, collections, settings }
     let session: ServerSession
-    let pairing: PairingSession
     @State private var library: LibraryStore
     @State private var selectedTab = TabID.home
     @State private var navigationGeneration: [TabID: Int] = [:]
     @Namespace private var libraryFocus
     @FocusState private var focusedMovie: String?
 
-    init(session: ServerSession, pairing: PairingSession) {
+    init(session: ServerSession) {
         self.session = session
-        self.pairing = pairing
         _library = State(initialValue: LibraryStore(session: session))
     }
 
@@ -73,7 +71,7 @@ struct LibraryView: View {
             // and a viewer with a dark picture and no way to change server or force SDR is worse off
             // than one who could never browse.
             Tab("Settings", systemImage: "gearshape", value: TabID.settings) {
-                SettingsView(paired: session.paired, pairing: pairing)
+                SettingsView(session: session)
             }
         }
         .background(CinemaStyle.canvas)

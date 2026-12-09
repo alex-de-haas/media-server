@@ -53,7 +53,7 @@ private struct PairedRoot: View {
     }
 
     var body: some View {
-        LibraryView(session: server, pairing: pairing)
+        LibraryView(session: server)
             .onChange(of: server.credentialLost) { _, lost in
                 if lost { pairing.unpair() }
             }

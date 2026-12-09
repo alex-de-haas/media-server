@@ -18,9 +18,7 @@ import OpenAPIRuntime
 public final class ServerSession {
     public private(set) var paired: PairedServer
 
-    /// Set when the server refused this device for good — a revoked Core token, or an account that lost
-    /// its assignment. The root view returns to pairing rather than leaving a viewer on a library that
-    /// will never load again.
+    /// Set after sign-out or a permanent refusal from Core. The root view returns to pairing.
     ///
     /// It has to be a signal rather than a silent `nil`: the stored grant's absolute expiry can still be
     /// weeks away, so the next launch would restore it as paired and fail exactly the same way.
@@ -60,7 +58,7 @@ public final class ServerSession {
     }
 
     nonisolated private func tokenForArtwork() async -> String? {
-        await MainActor.run { self.paired.identity.accessToken }
+        await currentToken()
     }
 
     nonisolated private func refreshForArtwork() async -> String? {
@@ -80,9 +78,11 @@ public final class ServerSession {
 
     /// SSE uses the same bearer refresh flow as REST, with a streaming URLSession body.
     func eventBytes(using network: URLSession) async throws -> URLSession.AsyncBytes {
+        guard let token = currentToken() else { throw CancellationError() }
+
         var request = URLRequest(url: paired.server.appendingPathComponent("native/v1/events"))
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-        request.setValue("Bearer \(paired.identity.accessToken)", forHTTPHeaderField: "Authorization")
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         var (bytes, response) = try await network.bytes(for: request)
         if (response as? HTTPURLResponse)?.statusCode == 401, let token = await refreshToken() {
             bytes.task.cancel()
@@ -98,22 +98,30 @@ public final class ServerSession {
     }
 
     private func currentToken() -> String? {
-        paired.identity.accessToken
+        credentialLost ? nil : paired.identity.accessToken
+    }
+
+    public func signOut() {
+        refreshing?.cancel()
+        store.clear()
+        credentialLost = true
     }
 
     /// Re-mints the app grant from the Core token, once, however many callers ask at the same moment.
     private enum RefreshOutcome: Sendable {
-        case minted(String)
+        case minted(AppIdentity)
         case transient
         case terminal
     }
 
     private func refreshToken() async -> String? {
+        guard !credentialLost else { return nil }
+
         if let inFlight = refreshing {
             return token(from: await inFlight.value)
         }
 
-        let task = Task<RefreshOutcome, Never> { [paired, pairing, store] in
+        let task = Task<RefreshOutcome, Never> { [paired, pairing] in
             do {
                 let identity = try await pairing.exchange(
                     core: paired.coreOrigin,
@@ -121,10 +129,7 @@ public final class ServerSession {
                     redirectUri: paired.redirectUri,
                     coreToken: paired.coreToken)
 
-                var refreshed = paired
-                refreshed.identity = identity
-                store.save(refreshed)
-                return .minted(identity.accessToken)
+                return .minted(identity)
             } catch {
                 // The same distinction `PairingSession.restore()` draws: a refusal is over, a server
                 // having a bad day is not. Only the first is a reason to forget a pairing.
@@ -135,16 +140,14 @@ public final class ServerSession {
         refreshing = task
         let outcome = await task.value
         refreshing = nil
+        guard !credentialLost else { return nil }
 
         switch outcome {
-        case .minted:
-            if let stored = store.load() {
-                paired = stored
-            }
+        case .minted(let identity):
+            paired.identity = identity
+            store.save(paired)
         case .terminal:
-            // Forget it here rather than leaving it to be restored and fail again tomorrow.
-            store.clear()
-            credentialLost = true
+            signOut()
         case .transient:
             break
         }
@@ -153,7 +156,7 @@ public final class ServerSession {
     }
 
     private func token(from outcome: RefreshOutcome) -> String? {
-        if case .minted(let token) = outcome { return token }
+        if !credentialLost, case .minted(let identity) = outcome { return identity.accessToken }
         return nil
     }
 }
