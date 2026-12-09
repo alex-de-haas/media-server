@@ -25,6 +25,7 @@ public sealed class TorznabSourceTests
         var feed = $"""
             <rss xmlns:torznab="http://torznab.com/schemas/2015/feed"><channel><title>Jackett</title>
               <item><title>Film.1080p.WEB-DL</title><jackettindexer id="demo">Demo</jackettindexer>
+                <comments>https://tracker.example/topic/42?from=search&amp;sort=new</comments>
                 <enclosure url="https://indexer.example/dl/demo?token=ticket" length="8192"/>
                 <torznab:attr name="seeders" value="17"/></item>
               <item><title>Duplicate</title><link>https://indexer.example/dl/demo?token=ticket</link></item>
@@ -55,13 +56,34 @@ public sealed class TorznabSourceTests
             Assert.Equal("1080p", item.Quality);
             Assert.Equal(8192L, item.SizeBytes);
             Assert.Equal(17, item.Seeders);
+            Assert.Equal("https://tracker.example/topic/42?from=search&sort=new", item.DetailsUri?.AbsoluteUri);
         }, item =>
         {
             Assert.Equal("Jackett", item.Source);
             Assert.Null(item.SizeBytes);
             Assert.Null(item.Seeders);
+            Assert.Null(item.DetailsUri);
             Assert.Equal(Magnet, item.DownloadUri.OriginalString);
         });
+    }
+
+    [Theory]
+    [InlineData("/topic/42")]
+    [InlineData("file:///topic/42")]
+    [InlineData("https://member:password@tracker.example/topic/42")]
+    [InlineData("https://indexer.example/dl/film")]
+    public async Task Unusable_details_links_keep_the_release_selectable(string details)
+    {
+        var feed = $"""
+            <rss><channel><item><title>Film</title><link>/dl/film</link>
+              <comments>{details}</comments></item></channel></rss>
+            """;
+        var (source, _) = Source(Endpoint, Xml(Caps), Xml(feed));
+
+        var release = Assert.Single(await source.SearchAsync("Film", null, 123, null, default));
+
+        Assert.Null(release.DetailsUri);
+        Assert.Equal("https://indexer.example/dl/film", release.DownloadUri.AbsoluteUri);
     }
 
     [Fact]

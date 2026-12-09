@@ -23,7 +23,10 @@ namespace MediaServer.Api.Tests.Discovery;
 public sealed class DiscoveryEndpointTests
 {
     private static readonly FoundRelease Release = new("A Movie 1080p", "Fixture", "1080p", 1234, 9,
-        new Uri("https://indexer.example/download?ticket=private-fixture"));
+        new Uri("https://indexer.example/download?ticket=private-fixture"))
+    {
+        DetailsUri = new Uri("https://tracker.example/topic/42"),
+    };
 
     [Fact]
     public async Task Discovery_requires_admin_for_search_and_grab()
@@ -62,6 +65,7 @@ public sealed class DiscoveryEndpointTests
         Assert.Equal("Unavailable tracker", Assert.Single(search.FailedTrackers));
         Assert.DoesNotContain("private-fixture", JsonSerializer.Serialize(search));
         Assert.Equal(Release.Seeders, release.Seeders);
+        Assert.Equal("https://tracker.example/topic/42", release.DetailsUrl);
 
         using var harness = new PipelineTestHarness();
         using var scope = harness.CreateScope();

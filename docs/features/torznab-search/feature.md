@@ -45,6 +45,8 @@ the filter from the start.
 
 Each result shows the release name, source and any available
 resolution, size and seeder count. The resolution is inferred from the release name.
+When the indexer supplies a tracker page URL, the release name opens it in a new tab.
+Choose the release using the selection control or the rest of the row.
 
 Select a release and a writable movie catalog to hand the torrent to the ordinary
 [torrent intake](../torrents-and-organizer/feature.md), including the catalog's seeding
@@ -61,4 +63,5 @@ magnet or another URL on that origin. Searching again refreshes expired results.
 - Exercise capability negotiation, search fallback, Jackett RSS fields and optional metadata with fixture responses.
 - Verify that an empty Movies category triggers an unfiltered search and a match in the category stops the search.
 - Test result expiry, restricted download links, invalid catalogs, and handing a validated selection to torrent intake.
+- Verify that a tracker page opens in a new tab without changing the selected release and that releases without a page remain selectable.
 - Exercise the movie detail and preview actions, unavailable sources, an empty result set and manual selection.

@@ -19,6 +19,7 @@ public sealed record SourceSearchResult(bool Configured, IReadOnlyList<FoundRele
 internal sealed record ReleaseOrigin(string Revision, string TrackerId);
 public sealed record FoundRelease(string Title, string Source, string? Quality, long? SizeBytes, int? Seeders, Uri DownloadUri)
 {
+    public Uri? DetailsUri { get; init; }
     internal ReleaseOrigin? Origin { get; init; }
 }
 public sealed record ReleasePayload(string? Magnet, string? TorrentFileBase64);
@@ -165,7 +166,10 @@ internal sealed partial class TorznabSource(HttpClient http, Uri? endpoint, stri
             var seeders = Number(FeedAttribute(item, "seeders"));
             var quality = ResolutionRegex().Match(title);
             results.Add(new FoundRelease(title, string.IsNullOrWhiteSpace(source) ? endpoint!.Host : source.Trim(),
-                quality.Success ? quality.Value : null, size, seeders <= int.MaxValue ? (int?)seeders : null, url));
+                quality.Success ? quality.Value : null, size, seeders <= int.MaxValue ? (int?)seeders : null, url)
+            {
+                DetailsUri = ParseDetailsUri((string?)item.Element("comments"), url),
+            });
             if (results.Count >= MaxResults)
                 break;
         }
@@ -178,6 +182,11 @@ internal sealed partial class TorznabSource(HttpClient http, Uri? endpoint, stri
 
     private static long? Number(string? value) =>
         long.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var size) ? size : null;
+
+    private static Uri? ParseDetailsUri(string? value, Uri downloadUri) =>
+        Uri.TryCreate(value?.Trim(), UriKind.Absolute, out var uri)
+        && uri.Scheme is ("http" or "https") && uri.UserInfo.Length == 0 && uri != downloadUri
+            ? uri : null;
 
     [GeneratedRegex(@"(?<![\p{L}\p{N}])(4320p|2160p|1440p|1080[pi]|720p|576[pi]|480[pi]|8k|4k)(?![\p{L}\p{N}])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex ResolutionRegex();
