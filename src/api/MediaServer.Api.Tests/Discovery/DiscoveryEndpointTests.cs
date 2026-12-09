@@ -45,9 +45,8 @@ public sealed class DiscoveryEndpointTests
     public async Task A_selected_result_is_opaque_and_adds_one_download_through_intake()
     {
         var source = IContentSource.Imposter();
-        source.IsConfigured.Getter().Returns(true);
         source.SearchAsync("A Movie", 2000, 123, "tt0133093", Arg<CancellationToken>.Any())
-            .Returns(Task.FromResult<IReadOnlyList<FoundRelease>>([Release]));
+            .Returns(Task.FromResult(new SourceSearchResult(true, [Release], ["Unavailable tracker"])));
         var signal = new TaskCompletionSource<ReleasePayload>(TaskCreationOptions.RunContinuationsAsynchronously);
         var resolving = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         source.ResolveAsync(Release, Arg<CancellationToken>.Any()).Returns((FoundRelease _, CancellationToken _) =>
@@ -60,6 +59,7 @@ public sealed class DiscoveryEndpointTests
         var response = await DiscoveryEndpoints.Search(" A Movie ", 2000, 123, "tt0133093", source.Instance(), selections, default);
         var search = Assert.IsType<Ok<SearchReleasesResponse>>(response).Value!;
         var release = Assert.Single(search.Releases);
+        Assert.Equal("Unavailable tracker", Assert.Single(search.FailedTrackers));
         Assert.DoesNotContain("private-fixture", JsonSerializer.Serialize(search));
         Assert.Equal(Release.Seeders, release.Seeders);
 
@@ -207,6 +207,8 @@ public sealed class DiscoveryEndpointTests
     {
         var selections = new ReleaseSelections(TimeProvider.System);
         var source = IContentSource.Imposter();
+        source.SearchAsync("Movie", Arg<int?>.Any(), Arg<int?>.Any(), Arg<string?>.Any(), Arg<CancellationToken>.Any())
+            .Returns(Task.FromResult(new SourceSearchResult(false, [], [])));
         Task<IResult> Search(string title, string? imdbId = null) =>
             DiscoveryEndpoints.Search(title, null, null, imdbId, source.Instance(), selections, default);
         var disabled = Assert.IsType<Ok<SearchReleasesResponse>>(await Search("Movie")).Value!;
@@ -214,10 +216,9 @@ public sealed class DiscoveryEndpointTests
         Assert.Equal(400, Assert.IsType<ProblemHttpResult>(await Search("  ")).StatusCode);
         Assert.Equal(400, Assert.IsType<ProblemHttpResult>(await Search("Movie", "nm0133093")).StatusCode);
         Assert.Equal(400, Assert.IsType<ProblemHttpResult>(await Search("Movie", "tt013309a")).StatusCode);
-        source.IsConfigured.Getter().Returns(true);
-        source.SearchAsync("Movie", Arg<int?>.Any(), Arg<int?>.Any(), Arg<string?>.Any(), Arg<CancellationToken>.Any())
-            .Returns(Task.FromException<IReadOnlyList<FoundRelease>>(new ContentSourceException("The source is unavailable.")));
-        Assert.Equal(502, Assert.IsType<ProblemHttpResult>(await Search("Movie")).StatusCode);
+        source.SearchAsync("Another Movie", Arg<int?>.Any(), Arg<int?>.Any(), Arg<string?>.Any(), Arg<CancellationToken>.Any())
+            .Returns(Task.FromException<SourceSearchResult>(new ContentSourceException("The source is unavailable.")));
+        Assert.Equal(502, Assert.IsType<ProblemHttpResult>(await Search("Another Movie")).StatusCode);
     }
 
     [Fact]
@@ -235,5 +236,21 @@ public sealed class DiscoveryEndpointTests
         Assert.NotNull(selections.Find(newest));
         clock.Advance(ReleaseSelections.Lifetime);
         Assert.Null(selections.Find(newest));
+    }
+
+    [Fact]
+    public void Handles_keep_their_source_when_another_connection_or_tracker_returns_the_same_link()
+    {
+        var selections = new ReleaseSelections(TimeProvider.System);
+        var first = Release with { Origin = new ReleaseOrigin("a", "demo") };
+        var next = Release with { Origin = new ReleaseOrigin("b", "demo") };
+        var other = Release with { Origin = new ReleaseOrigin("b", "other") };
+        Guid Id(FoundRelease release) => Assert.Single(selections.Remember([release])).Id;
+        var previousId = Id(first);
+        var nextId = Id(next);
+        Assert.NotEqual(previousId, nextId);
+        Assert.NotEqual(nextId, Id(other));
+        Assert.Equal(nextId, Id(next));
+        Assert.Equal(first, selections.Find(previousId)!.Release);
     }
 }

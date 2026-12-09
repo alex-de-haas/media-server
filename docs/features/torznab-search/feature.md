@@ -1,7 +1,7 @@
 ---
 created: 2026-12-07
-updated: 2026-12-08
-summary: Administrators search a Torznab indexer such as Jackett from a movie and send a selected release to a writable movie catalog.
+updated: 2026-12-09
+summary: Administrators search Jackett trackers or an existing Torznab feed from a movie and send a selected release to a writable movie catalog.
 components: [src/api, src/web]
 ---
 
@@ -9,14 +9,29 @@ components: [src/api, src/web]
 
 ## Connect a source
 
-Set **Torznab indexer URL** (`TORZNAB_URL`) in the Hosty settings for Media Server.
+To choose Jackett trackers by name, open
+[Settings → Indexers](../indexer-settings/feature.md). A search combines releases
+from the enabled trackers, showing the originating tracker for each release. If a
+tracker fails, available results remain selectable and the dialog identifies the
+trackers it could not search.
+
+Media Server also supports a single feed through the **Torznab indexer URL**
+(`TORZNAB_URL`) in its Hosty settings.
 With Jackett, configure the trackers in Jackett and use the Torznab feed address of the
 desired indexer or group, for example
 `https://jackett.example/api/v2.0/indexers/my-indexer/results/torznab/`.
 Use an address reachable from the Media Server API service. Put the key in the separate
 secret **Torznab API key** (`TORZNAB_API_KEY`) setting. An anonymous source can leave it empty.
 The address takes no user information or query string. Jackett and other compatible
-providers use the same settings. One endpoint serves the instance.
+providers use the same settings. This feed is active until an administrator saves a
+Jackett connection in Media Server.
+
+For all trackers configured in one Jackett server, use
+`https://jackett.example/api/v2.0/indexers/all/results/torznab/`.
+To include only a group, assign those trackers a tag such as `media` in Jackett and
+use `tag:media` in place of `all`. Changing the group's membership in Jackett
+applies to the next search with the same Media Server URL.
+See the [Jackett API documentation](https://github.com/Jackett/Jackett#filter-indexers).
 
 ## Find and add a release
 

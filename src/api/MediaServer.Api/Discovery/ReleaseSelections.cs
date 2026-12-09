@@ -8,7 +8,7 @@ internal sealed class ReleaseSelections(TimeProvider clock)
     internal static readonly TimeSpan Lifetime = TimeSpan.FromMinutes(15);
     internal const int Capacity = 1024;
     private readonly Dictionary<Guid, Selection> _byId = new();
-    private readonly Dictionary<Uri, LinkedListNode<Selection>> _byUri = new();
+    private readonly Dictionary<(ReleaseOrigin?, Uri), LinkedListNode<Selection>> _bySourceAndUri = new();
     private readonly LinkedList<Selection> _oldestFirst = new();
     private readonly object _sync = new();
 
@@ -21,7 +21,8 @@ internal sealed class ReleaseSelections(TimeProvider clock)
             List<ReleaseResult> results = [];
             foreach (var release in releases.DistinctBy(release => release.DownloadUri).Take(100))
             {
-                if (_byUri.TryGetValue(release.DownloadUri, out var node))
+                var key = (release.Origin, release.DownloadUri);
+                if (_bySourceAndUri.TryGetValue(key, out var node))
                 {
                     _oldestFirst.Remove(node);
                     _oldestFirst.AddLast(node);
@@ -32,7 +33,7 @@ internal sealed class ReleaseSelections(TimeProvider clock)
                     if (_byId.Count == Capacity) RemoveOldest();
                     node = _oldestFirst.AddLast(new Selection(release, now + Lifetime));
                     _byId.Add(node.Value.Id, node.Value);
-                    _byUri.Add(release.DownloadUri, node);
+                    _bySourceAndUri.Add(key, node);
                 }
                 results.Add(new(node.Value.Id, release.Title, release.Source, release.Quality, release.SizeBytes, release.Seeders));
             }
@@ -59,7 +60,7 @@ internal sealed class ReleaseSelections(TimeProvider clock)
         var oldest = _oldestFirst.First!.Value;
         _oldestFirst.RemoveFirst();
         _byId.Remove(oldest.Id);
-        _byUri.Remove(oldest.Release.DownloadUri);
+        _bySourceAndUri.Remove((oldest.Release.Origin, oldest.Release.DownloadUri));
     }
 
     internal sealed class Selection(FoundRelease release, DateTimeOffset expiresAt)

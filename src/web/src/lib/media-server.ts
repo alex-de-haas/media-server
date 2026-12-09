@@ -290,6 +290,24 @@ export interface AppSettings {
   customReleaseGroups: string[];
 }
 
+export interface JackettConnectionInput {
+  baseUrl: string;
+  apiKey?: string;
+}
+
+export interface IndexerSettings {
+  baseUrl: string | null;
+  hasApiKey: boolean;
+  all: boolean;
+  selectedIds: string[];
+  legacyConfigured: boolean;
+}
+
+export interface JackettIndexer {
+  id: string;
+  name: string;
+}
+
 // Reassigns an already-published leaf (movie/episode) to a corrected identity; the backend rebuilds the
 // library hardlink and prunes the orphaned old item. For episodes, the identity is the owning *series*
 // plus season/episode numbers (same shape the ingest match uses).
@@ -1049,7 +1067,7 @@ export const mediaServer = {
     if (year != null) query.set("year", String(year));
     if (tmdbId) query.set("tmdbId", tmdbId);
     if (imdbId) query.set("imdbId", imdbId);
-    return apiJson<{ configured: boolean; releases: MovieRelease[] }>(`${BASE}/discovery/releases?${query}`, { signal });
+    return apiJson<{ configured: boolean; releases: MovieRelease[]; failedTrackers?: string[] }>(`${BASE}/discovery/releases?${query}`, { signal });
   },
   grabMovieRelease: (releaseId: string, catalogId: string) =>
     send(`/discovery/releases/${encodeURIComponent(releaseId)}/grab`, "POST", { catalogId }),
@@ -1146,6 +1164,20 @@ export const mediaServer = {
       body: JSON.stringify(input),
     }),
   getSettings: () => apiJson<AppSettings>(`${BASE}/settings`),
+  getIndexerSettings: () => apiJson<IndexerSettings>(`${BASE}/settings/indexers`),
+  discoverIndexers: (connection: JackettConnectionInput, signal?: AbortSignal) =>
+    apiJson<{ indexers: JackettIndexer[] }>(`${BASE}/settings/indexers/discover`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(connection),
+      signal,
+    }),
+  updateIndexerSettings: (input: JackettConnectionInput & Pick<IndexerSettings, "all" | "selectedIds">) =>
+    apiJson<IndexerSettings>(`${BASE}/settings/indexers`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(input),
+    }),
   updateSettings: (input: AppSettings) =>
     apiJson<AppSettings>(`${BASE}/settings`, {
       method: "PUT",

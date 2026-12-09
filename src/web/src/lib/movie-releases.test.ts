@@ -5,6 +5,25 @@ import { mediaServer } from "./media-server";
 vi.mock("@/lib/api", () => ({ apiFetch: vi.fn(), apiJson: vi.fn() }));
 beforeEach(() => vi.clearAllMocks());
 
+it("tests the Jackett connection with its key in the body and saves tracker changes without resending the key", async () => {
+  const baseUrl = "https://jackett.example/proxy";
+  const connection = { baseUrl, apiKey: "fixture-key" };
+  const selection = { baseUrl, all: false, selectedIds: ["archive"] };
+  await mediaServer.discoverIndexers(connection);
+  await mediaServer.updateIndexerSettings(selection);
+  expect(apiJson).toHaveBeenNthCalledWith(1, "/api/proxy/api/settings/indexers/discover", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(connection),
+    signal: undefined,
+  });
+  expect(apiJson).toHaveBeenNthCalledWith(2, "/api/proxy/api/settings/indexers", {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(selection),
+  });
+});
+
 it("searches the BFF by title and available movie identifiers", async () => {
   const signal = new AbortController().signal;
   await mediaServer.searchMovieReleases({ title: "Léon & Mathilda", tmdbId: "101", imdbId: "tt0110413", year: 1994 }, signal);

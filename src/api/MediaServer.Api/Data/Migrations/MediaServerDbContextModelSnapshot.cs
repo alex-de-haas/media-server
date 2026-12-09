@@ -12,10 +12,15 @@ namespace MediaServer.Api.Data.Migrations
     [DbContext(typeof(MediaServerDbContext))]
     partial class MediaServerDbContextModelSnapshot : ModelSnapshot
     {
+        // If you encounter a merge conflict in the line below, it means you need to
+        // discard one of the migration branches and recreate its migrations on top of
+        // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
+        public override string LastMigrationId => "20261209103134_AddJackettSettings";
+
         protected override void BuildModel(ModelBuilder modelBuilder)
         {
 #pragma warning disable 612, 618
-            modelBuilder.HasAnnotation("ProductVersion", "10.0.10");
+            modelBuilder.HasAnnotation("ProductVersion", "11.0.0");
 
             modelBuilder.Entity("MediaServer.Api.Data.AppSettings", b =>
                 {
@@ -385,6 +390,31 @@ namespace MediaServer.Api.Data.Migrations
                     b.HasIndex("Status");
 
                     b.ToTable("IngestItems");
+                });
+
+            modelBuilder.Entity("MediaServer.Api.Data.JackettSettings", b =>
+                {
+                    b.Property<int>("Id")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<bool>("All")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("BaseUrl")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("CredentialRevision")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("SelectedIds")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("JackettSettings");
                 });
 
             modelBuilder.Entity("MediaServer.Api.Data.JellyfinAccessToken", b =>
