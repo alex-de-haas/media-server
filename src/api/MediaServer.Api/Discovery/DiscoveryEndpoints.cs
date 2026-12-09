@@ -5,7 +5,7 @@ using MediaServer.Api.Torrents;
 
 namespace MediaServer.Api.Discovery;
 
-internal sealed record SearchReleasesResponse(bool Configured, IReadOnlyList<ReleaseResult> Releases);
+internal sealed record SearchReleasesResponse(bool Configured, IReadOnlyList<ReleaseResult> Releases, IReadOnlyList<string> FailedTrackers);
 internal sealed record GrabReleaseRequest(Guid CatalogId);
 internal sealed record GrabReleaseResponse(Guid DownloadId);
 
@@ -27,12 +27,10 @@ internal static class DiscoveryEndpoints
         if (imdbId is not null && (imdbId.Length > 32 || !imdbId.StartsWith("tt", StringComparison.Ordinal)
             || MovieIdentity.ImdbDigits(imdbId) is null))
             return Results.Problem("Supply an IMDb title ID such as tt0133093.", statusCode: 400);
-        if (!source.IsConfigured) return Results.Ok(new SearchReleasesResponse(false, []));
-
         try
         {
             var matches = await source.SearchAsync(title, year, tmdbId, imdbId, ct);
-            return Results.Ok(new SearchReleasesResponse(true, selections.Remember(matches)));
+            return Results.Ok(new SearchReleasesResponse(matches.Configured, selections.Remember(matches.Releases), matches.FailedTrackers));
         }
         catch (ContentSourceException exception)
         {
@@ -65,6 +63,10 @@ internal static class DiscoveryEndpoints
             var added = await torrents.AddAsync(new AddTorrentRequest(request.CatalogId, payload.Magnet, payload.TorrentFileBase64, null), ct);
             selection.Grabbed = (request.CatalogId, added.Id);
             return Results.Created($"/api/torrents/{added.Id}", new GrabReleaseResponse(added.Id));
+        }
+        catch (ReleaseSourceChangedException)
+        {
+            return Results.Problem("Indexer settings have changed. Search again to refresh the results.", statusCode: 410);
         }
         catch (ContentSourceException exception)
         {

@@ -31,6 +31,7 @@ public sealed class MediaServerDbContext(DbContextOptions<MediaServerDbContext> 
     public DbSet<PlaybackHistoryEntry> PlaybackHistoryEntries => Set<PlaybackHistoryEntry>();
 
     public DbSet<AppSettings> AppSettings => Set<AppSettings>();
+    public DbSet<JackettSettings> JackettSettings => Set<JackettSettings>();
     public DbSet<TrackedTitle> TrackedTitles => Set<TrackedTitle>();
     public DbSet<TrackedRelease> TrackedReleases => Set<TrackedRelease>();
     public DbSet<WatchlistEntry> WatchlistEntries => Set<WatchlistEntry>();
@@ -76,6 +77,9 @@ public sealed class MediaServerDbContext(DbContextOptions<MediaServerDbContext> 
         ConfigureJellyfinCredential(modelBuilder);
         ConfigureUserItemData(modelBuilder);
         ConfigureAppSettings(modelBuilder);
+        var indexers = modelBuilder.Entity<JackettSettings>();
+        indexers.Property(settings => settings.Id).ValueGeneratedNever();
+        indexers.Property(settings => settings.SelectedIds).HasJsonListConversion();
         ConfigureReleaseTracking(modelBuilder);
         ConfigureChangeLog(modelBuilder);
         ConfigurePlaybackPreference(modelBuilder);

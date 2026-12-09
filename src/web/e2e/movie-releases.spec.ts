@@ -19,7 +19,7 @@ test("an operator can choose a release from the preview and add it to a writable
   await page.route("**/api/proxy/api/discovery/releases?*", route => {
     const query = new URL(route.request().url()).searchParams;
     expect(Object.fromEntries(query)).toEqual({ title: "Arrival", tmdbId: "329865", imdbId: "tt2543164", year: "2016" });
-    return route.fulfill({ json: { configured: true, releases: [release] } });
+    return route.fulfill({ json: { configured: true, releases: [release], failedTrackers: ["Archive"] } });
   });
   const grabs: unknown[] = [];
   await page.route("**/api/proxy/api/discovery/releases/release-1/grab", route => {
@@ -30,6 +30,7 @@ test("an operator can choose a release from the preview and add it to a writable
   await page.getByRole("button", { name: "Details for Arrival" }).click();
   await page.getByRole("button", { name: "Find releases" }).click();
   const dialog = page.getByRole("dialog", { name: "Find releases" });
+  await expect(dialog.getByText("Couldn’t search Archive.")).toBeVisible();
   await expect(dialog.getByText("Film Tracker · 1080p · 1.0 MB · 0 seeders")).toBeVisible();
   const destination = dialog.getByRole("combobox", { name: "Destination catalog" });
   await expect(destination.getByText("Movies", { exact: true })).toBeVisible();
@@ -49,7 +50,7 @@ test("a movie detail explains how to connect its first source", async ({ page })
   });
   await page.goto("/movies/m1");
   await page.getByRole("button", { name: "Find releases" }).click();
-  await expect(page.getByRole("dialog", { name: "Find releases" })).toContainText("TORZNAB_URL");
+  await expect(page.getByRole("link", { name: "Indexer settings" })).toHaveAttribute("href", "/settings?tab=indexers");
 });
 
 test("ordinary viewers have no release-search control", async ({ page }) => {

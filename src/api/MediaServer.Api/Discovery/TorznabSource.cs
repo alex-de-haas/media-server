@@ -11,12 +11,16 @@ namespace MediaServer.Api.Discovery;
 
 public interface IContentSource
 {
-    bool IsConfigured { get; }
-    Task<IReadOnlyList<FoundRelease>> SearchAsync(string title, int? year, int? tmdbId, string? imdbId, CancellationToken ct);
+    Task<SourceSearchResult> SearchAsync(string title, int? year, int? tmdbId, string? imdbId, CancellationToken ct);
     Task<ReleasePayload> ResolveAsync(FoundRelease release, CancellationToken ct);
 }
 
-public sealed record FoundRelease(string Title, string Source, string? Quality, long? SizeBytes, int? Seeders, Uri DownloadUri);
+public sealed record SourceSearchResult(bool Configured, IReadOnlyList<FoundRelease> Releases, IReadOnlyList<string> FailedTrackers);
+internal sealed record ReleaseOrigin(string Revision, string TrackerId);
+public sealed record FoundRelease(string Title, string Source, string? Quality, long? SizeBytes, int? Seeders, Uri DownloadUri)
+{
+    internal ReleaseOrigin? Origin { get; init; }
+}
 public sealed record ReleasePayload(string? Magnet, string? TorrentFileBase64);
 public sealed class ContentSourceException(string message) : Exception(message);
 
@@ -30,17 +34,17 @@ internal static class MovieIdentity
     }
 }
 
-public sealed partial class TorznabSource(HttpClient http, IConfiguration configuration) : IContentSource
+internal sealed partial class TorznabSource(HttpClient http, Uri? endpoint, string? apiKey)
 {
     private const int MaxResults = 100;
     private const int MaxFeedBytes = 4 * 1024 * 1024;
     private const int MaxTorrentBytes = 16 * 1024 * 1024;
-    private readonly Uri? _endpoint = ParseEndpoint(configuration["TORZNAB_URL"]);
-    private readonly string? _apiKey = configuration["TORZNAB_API_KEY"]?.Trim();
+    public TorznabSource(HttpClient http, IConfiguration configuration)
+        : this(http, ParseEndpoint(configuration["TORZNAB_URL"]), configuration["TORZNAB_API_KEY"]?.Trim()) { }
 
-    public bool IsConfigured => _endpoint != null;
+    public bool IsConfigured => endpoint != null;
 
-    private static Uri? ParseEndpoint(string? value)
+    internal static Uri? ParseEndpoint(string? value)
     {
         if (!Uri.TryCreate(value?.Trim(), UriKind.Absolute, out var url)
             || url.Scheme is not ("http" or "https") || url.UserInfo.Length != 0
@@ -60,6 +64,12 @@ public sealed partial class TorznabSource(HttpClient http, IConfiguration config
     public async Task<IReadOnlyList<FoundRelease>> SearchAsync(string title, int? year, int? tmdbId, string? imdbId, CancellationToken ct)
     {
         var caps = await QueryXmlAsync(new() { ["t"] = "caps" }, ct);
+        return await SearchAsync(caps, title, year, tmdbId, imdbId, ct);
+    }
+
+    internal async Task<IReadOnlyList<FoundRelease>> SearchAsync(XElement caps, string title, int? year,
+        int? tmdbId, string? imdbId, CancellationToken ct)
+    {
         if (caps.Name.LocalName != "caps")
             throw new ContentSourceException("The Torznab source returned invalid capabilities.");
 
@@ -154,7 +164,7 @@ public sealed partial class TorznabSource(HttpClient http, IConfiguration config
                 ?? Number(FeedAttribute(item, "size"));
             var seeders = Number(FeedAttribute(item, "seeders"));
             var quality = ResolutionRegex().Match(title);
-            results.Add(new FoundRelease(title, string.IsNullOrWhiteSpace(source) ? _endpoint!.Host : source.Trim(),
+            results.Add(new FoundRelease(title, string.IsNullOrWhiteSpace(source) ? endpoint!.Host : source.Trim(),
                 quality.Success ? quality.Value : null, size, seeders <= int.MaxValue ? (int?)seeders : null, url));
             if (results.Count >= MaxResults)
                 break;
@@ -172,13 +182,13 @@ public sealed partial class TorznabSource(HttpClient http, IConfiguration config
     [GeneratedRegex(@"(?<![\p{L}\p{N}])(4320p|2160p|1440p|1080[pi]|720p|576[pi]|480[pi]|8k|4k)(?![\p{L}\p{N}])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex ResolutionRegex();
 
-    private async Task<XElement> QueryXmlAsync(Dictionary<string, string?> query, CancellationToken ct)
+    internal async Task<XElement> QueryXmlAsync(Dictionary<string, string?> query, CancellationToken ct)
     {
-        if (_endpoint == null)
+        if (endpoint == null)
             throw new ContentSourceException("Configure the Torznab source URL in Hosty app settings.");
-        if (!string.IsNullOrWhiteSpace(_apiKey))
-            query["apikey"] = _apiKey;
-        var uri = new Uri(QueryHelpers.AddQueryString(_endpoint.AbsoluteUri, query));
+        if (!string.IsNullOrWhiteSpace(apiKey))
+            query["apikey"] = apiKey;
+        var uri = new Uri(QueryHelpers.AddQueryString(endpoint.AbsoluteUri, query));
         var (bytes, _) = await FetchAsync(uri, MaxFeedBytes, allowRedirect: false, ct);
         XElement root;
         try
@@ -209,13 +219,13 @@ public sealed partial class TorznabSource(HttpClient http, IConfiguration config
 
     private Uri? DownloadUri(string? value)
     {
-        if (string.IsNullOrWhiteSpace(value) || _endpoint == null || !Uri.TryCreate(_endpoint, value, out var uri))
+        if (string.IsNullOrWhiteSpace(value) || endpoint == null || !Uri.TryCreate(endpoint, value, out var uri))
             return null;
         if (uri.Scheme == "magnet")
             return MagnetLink.TryParse(uri.AbsoluteUri, out _) ? uri : null;
         // Resolve only files served by the configured source. Jackett's download endpoint
         // handles tracker authentication itself and can also redirect to a magnet.
-        return uri.Scheme == _endpoint.Scheme && uri.IdnHost == _endpoint.IdnHost && uri.Port == _endpoint.Port
+        return uri.Scheme == endpoint.Scheme && uri.IdnHost == endpoint.IdnHost && uri.Port == endpoint.Port
             && uri.UserInfo.Length == 0 && uri.Fragment.Length == 0 ? uri : null;
     }
 

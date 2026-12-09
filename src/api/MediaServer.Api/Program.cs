@@ -61,6 +61,8 @@ builder.Services.AddSingleton(settings);
 
 // Operator-editable settings persisted in the DB (e.g. custom release groups stripped before identify).
 builder.Services.AddScoped<AppSettingsService>();
+builder.Services.AddScoped<JackettSettingsService>();
+builder.Services.AddHostedService<JackettCredentialCleanupWorker>();
 
 // Signed URL tokens for the media/image URLs handed to AVPlayer, which will not attach an
 // Authorization header to the ranged requests it issues itself. The key is persisted under the app
@@ -143,7 +145,8 @@ builder.Services.AddHostedService<TorrentCoordinator>();
 builder.Services.AddHostedService<DownloadCleanupWorker>();
 builder.Services.AddScoped<TorrentService>();
 builder.Services.AddSingleton<ReleaseSelections>();
-builder.Services.AddHttpClient<IContentSource, TorznabSource>(client => client.Timeout = TimeSpan.FromSeconds(30))
+builder.Services.AddScoped<IContentSource, ConfiguredContentSource>();
+builder.Services.AddHttpClient<JackettClient>(client => client.Timeout = TimeSpan.FromSeconds(30))
     .RemoveAllLoggers()
     .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
 builder.Services.AddScoped<DownloadFileService>();

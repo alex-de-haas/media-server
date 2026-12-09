@@ -1,6 +1,7 @@
 "use client";
 
 import { useId, useState } from "react";
+import Link from "next/link";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Search } from "lucide-react";
 import { useSession } from "@/components/app-shell";
@@ -83,6 +84,9 @@ function ReleaseDialog({ movie, ownedCatalogId }: { movie: ReleaseSearchMovie; o
           <DialogTitle>Find releases</DialogTitle>
           <DialogDescription>{title}{year != null && ` (${year})`}</DialogDescription>
         </DialogHeader>
+        {!search.isFetching && !search.isError && !!search.data?.failedTrackers?.length && (
+          <p role="status" className="text-sm">Couldn’t search {search.data.failedTrackers.join(", ")}.</p>
+        )}
         {search.isFetching ? (
           <p role="status" className="text-muted-foreground text-sm">Searching for releases…</p>
         ) : search.isError ? (
@@ -92,7 +96,8 @@ function ReleaseDialog({ movie, ownedCatalogId }: { movie: ReleaseSearchMovie; o
           </div>
         ) : !search.data?.configured ? (
           <p className="text-muted-foreground text-sm">
-            Set TORZNAB_URL in the Media Server app settings in Hosty. For Jackett, also set TORZNAB_API_KEY.
+            To search for releases, connect Jackett and enable trackers in{" "}
+            <Link href="/settings?tab=indexers" className="underline underline-offset-4">Indexer settings</Link>.
           </p>
         ) : !releases.length ? (
           <div className="space-y-2">

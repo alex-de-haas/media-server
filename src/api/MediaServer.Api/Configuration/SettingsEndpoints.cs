@@ -1,4 +1,5 @@
 using MediaServer.Api.Hosty;
+using MediaServer.Api.Discovery;
 
 namespace MediaServer.Api.Configuration;
 
@@ -24,5 +25,23 @@ public static class SettingsEndpoints
             var saved = await settings.UpdateCustomReleaseGroupsAsync(request?.CustomReleaseGroups, cancellationToken);
             return Results.Ok(new AppSettingsResponse(saved));
         }).RequireAuthorization(AppRoles.AdminPolicy);
+
+        var indexers = group.MapGroup("/indexers").RequireAuthorization(AppRoles.AdminPolicy);
+        indexers.AddEndpointFilter(async (context, next) =>
+        {
+            try { return await next(context); }
+            catch (InvalidJackettSettingsException error) { return Results.Problem(error.Message, statusCode: 400); }
+            catch (ContentSourceException error) { return Results.Problem(error.Message, statusCode: 502); }
+            catch (CoreSecretsUnavailableException)
+            {
+                return Results.Problem("The saved Jackett API key is unavailable. Check Hosty or enter the key again.", statusCode: 503);
+            }
+        });
+        indexers.MapGet("/", async (JackettSettingsService settings, CancellationToken ct) =>
+            Results.Ok(await settings.ReadAsync(ct)));
+        indexers.MapPost("/discover", async (DiscoverJackettRequest request, JackettSettingsService settings, CancellationToken ct) =>
+            Results.Ok(await settings.DiscoverAsync(request, ct)));
+        indexers.MapPut("/", async (SaveJackettRequest request, JackettSettingsService settings, CancellationToken ct) =>
+            Results.Ok(await settings.SaveAsync(request, ct)));
     }
 }
