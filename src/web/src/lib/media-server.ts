@@ -552,6 +552,7 @@ export interface MovieRelease {
   quality: string | null;
   sizeBytes: number | null;
   seeders: number | null;
+  detailsUrl?: string | null;
 }
 
 export interface ReleaseSearchMovie {

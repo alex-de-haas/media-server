@@ -1,6 +1,7 @@
 namespace MediaServer.Api.Discovery;
 
-public sealed record ReleaseResult(Guid Id, string Title, string Source, string? Quality, long? SizeBytes, int? Seeders);
+public sealed record ReleaseResult(Guid Id, string Title, string Source, string? Quality, long? SizeBytes, int? Seeders,
+    string? DetailsUrl);
 
 /// <summary>Short-lived, server-side selections. Download links can contain provider credentials.</summary>
 internal sealed class ReleaseSelections(TimeProvider clock)
@@ -35,7 +36,8 @@ internal sealed class ReleaseSelections(TimeProvider clock)
                     _byId.Add(node.Value.Id, node.Value);
                     _bySourceAndUri.Add(key, node);
                 }
-                results.Add(new(node.Value.Id, release.Title, release.Source, release.Quality, release.SizeBytes, release.Seeders));
+                results.Add(new(node.Value.Id, release.Title, release.Source, release.Quality, release.SizeBytes,
+                    release.Seeders, release.DetailsUri?.AbsoluteUri));
             }
             return results;
         }

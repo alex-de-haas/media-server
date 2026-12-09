@@ -8,8 +8,10 @@ const catalogs = [
   { id: "movies", name: "Movies", type: "Movie", online: true },
 ];
 
-test("an operator can choose a release from the preview and add it to a writable movie catalog", async ({ page }) => {
+test("an operator can open the tracker page, choose a release, and add it to a writable movie catalog", async ({ page, context }) => {
   const preview = aTitlePreview("329865", "Arrival", { year: 2016, imdbId: "tt2543164" });
+  const detailsUrl = "https://tracker.example/torrents/arrival";
+  const plainRelease = { ...release, id: "release-2", title: "Arrival.2016.720p", quality: "720p" };
   await setupApp(page, {
     catalogs, titlePreview: { "329865": preview },
     recommendations: {
@@ -19,8 +21,11 @@ test("an operator can choose a release from the preview and add it to a writable
   await page.route("**/api/proxy/api/discovery/releases?*", route => {
     const query = new URL(route.request().url()).searchParams;
     expect(Object.fromEntries(query)).toEqual({ title: "Arrival", tmdbId: "329865", imdbId: "tt2543164", year: "2016" });
-    return route.fulfill({ json: { configured: true, releases: [release], failedTrackers: ["Archive"] } });
+    return route.fulfill({
+      json: { configured: true, releases: [{ ...release, detailsUrl }, plainRelease], failedTrackers: ["Archive"] },
+    });
   });
+  await context.route(detailsUrl, route => route.fulfill({ body: "Arrival tracker page" }));
   const grabs: unknown[] = [];
   await page.route("**/api/proxy/api/discovery/releases/release-1/grab", route => {
     grabs.push(route.request().postDataJSON());
@@ -36,7 +41,22 @@ test("an operator can choose a release from the preview and add it to a writable
   await expect(destination.getByText("Movies", { exact: true })).toBeVisible();
   const submit = dialog.getByRole("button", { name: "Add to downloads" });
   await expect(submit).toBeDisabled();
-  await dialog.getByRole("radio", { name: /Arrival.2016/ }).check();
+  const plainTitle = dialog.getByText(plainRelease.title, { exact: true });
+  const plainRadio = dialog.getByRole("radio", { name: plainRelease.title, exact: true });
+  await expect(dialog.getByRole("link", { name: plainRelease.title })).toHaveCount(0);
+  await plainTitle.click();
+  await expect(plainRadio).toBeChecked();
+
+  const linkedRadio = dialog.getByRole("radio", { name: release.title, exact: true });
+  const trackerLink = dialog.getByRole("link", { name: release.title, exact: true });
+  const [trackerPage] = await Promise.all([context.waitForEvent("page"), trackerLink.click()]);
+  await expect(trackerPage).toHaveURL(detailsUrl);
+  await trackerPage.close();
+  await expect(plainRadio).toBeChecked();
+  await expect(linkedRadio).not.toBeChecked();
+
+  await dialog.getByText("Film Tracker · 1080p · 1.0 MB · 0 seeders").click();
+  await expect(linkedRadio).toBeChecked();
   await submit.click();
   await expect(dialog).toBeHidden();
   expect(grabs).toEqual([{ catalogId: "movies" }]);

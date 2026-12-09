@@ -108,19 +108,39 @@ function ReleaseDialog({ movie, ownedCatalogId }: { movie: ReleaseSearchMovie; o
           <>
             <fieldset className="min-h-0 overflow-y-auto rounded-md border" disabled={grab.isPending}>
               <legend className="sr-only">Releases for {title}</legend>
-              {releases.map(release => (
-                <label key={release.id} className="flex cursor-pointer items-start gap-3 border-b p-3 text-sm last:border-b-0 has-checked:bg-accent">
-                  <input type="radio" name={releaseGroup} className="mt-1 shrink-0 accent-primary"
-                    checked={release.id === releaseId} onChange={() => { setReleaseId(release.id); grab.reset(); }} />
-                  <span className="min-w-0">
-                    <span className="block wrap-anywhere font-medium">{release.title}</span>
-                    <span className="text-muted-foreground text-xs">{[
-                      release.source, release.quality, release.sizeBytes == null ? null : formatBytes(release.sizeBytes),
-                      release.seeders == null ? null : `${release.seeders} ${release.seeders === 1 ? "seeder" : "seeders"}`,
-                    ].filter(Boolean).join(" · ")}</span>
-                  </span>
-                </label>
-              ))}
+              {releases.map(release => {
+                const radioId = `${releaseGroup}-${release.id}`;
+                const titleId = `${radioId}-title`;
+                const summary = [
+                  release.source, release.quality, release.sizeBytes == null ? null : formatBytes(release.sizeBytes),
+                  release.seeders == null ? null : `${release.seeders} ${release.seeders === 1 ? "seeder" : "seeders"}`,
+                ].filter(Boolean).join(" · ");
+                return (
+                  <div key={release.id} className="relative flex items-start gap-3 border-b p-3 text-sm last:border-b-0 has-checked:bg-accent">
+                    <input id={radioId} type="radio" name={releaseGroup} aria-labelledby={titleId}
+                      className="relative z-10 mt-1 shrink-0 cursor-pointer accent-primary"
+                      checked={release.id === releaseId} onChange={() => { setReleaseId(release.id); grab.reset(); }} />
+                    <div className="min-w-0">
+                      {release.detailsUrl ? (
+                        <a id={titleId} href={release.detailsUrl} target="_blank" rel="noopener noreferrer"
+                          className="relative z-10 inline-block wrap-anywhere font-medium underline underline-offset-4">
+                          {release.title}
+                        </a>
+                      ) : (
+                        <label id={titleId} htmlFor={radioId}
+                          className="relative z-10 block cursor-pointer wrap-anywhere font-medium">
+                          {release.title}
+                        </label>
+                      )}
+                      {/* Extend the radio label across the row beneath the title and input. */}
+                      <label htmlFor={radioId}
+                        className="block text-muted-foreground text-xs after:absolute after:inset-0 after:cursor-pointer">
+                        {summary}
+                      </label>
+                    </div>
+                  </div>
+                );
+              })}
             </fieldset>
             {catalogs.isPending ? (
               <p role="status" className="text-sm">Loading catalogs…</p>
