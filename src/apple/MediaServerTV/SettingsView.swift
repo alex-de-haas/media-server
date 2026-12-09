@@ -3,8 +3,7 @@ import SwiftUI
 
 /// Server identity, playback preferences and optional diagnostics for this television.
 struct SettingsView: View {
-  let paired: PairedServer
-  let pairing: PairingSession
+  let session: ServerSession
 
   private let store = PlaybackPreferencesStore()
 
@@ -12,9 +11,8 @@ struct SettingsView: View {
   @State private var showCapabilities = false
   @State private var showDiagnostics = false
 
-  init(paired: PairedServer, pairing: PairingSession) {
-    self.paired = paired
-    self.pairing = pairing
+  init(session: ServerSession) {
+    self.session = session
     _preferences = State(initialValue: PlaybackPreferencesStore().load())
   }
 
@@ -24,9 +22,9 @@ struct SettingsView: View {
     ScrollView {
       VStack(alignment: .leading, spacing: 32) {
         VStack(alignment: .leading, spacing: 8) {
-          Text(paired.serverName)
+          Text(session.paired.serverName)
             .font(.largeTitle)
-          Text(paired.server.absoluteString)
+          Text(session.paired.server.absoluteString)
             .font(.title3)
             .foregroundStyle(.secondary)
         }
@@ -94,7 +92,7 @@ struct SettingsView: View {
 
         }
 
-        Button { pairing.unpair() } label: {
+        Button { session.signOut() } label: {
           Label("Sign out", systemImage: "rectangle.portrait.and.arrow.right")
         }
           .buttonStyle(.bordered)

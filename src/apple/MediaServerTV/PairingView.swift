@@ -29,6 +29,7 @@ struct PairingView: View {
         .padding(80)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(CinemaStyle.canvas)
+        .onDisappear { session.cancel() }
     }
 
     private var addressEntry: some View {
@@ -90,9 +91,6 @@ struct PairingView: View {
 
             Button("Cancel") { session.cancel() }
         }
-        // A poll that outlives its screen is a device quietly asking to be signed in while nobody is
-        // looking at it.
-        .onDisappear { session.cancel() }
     }
 
     private func qrCode(_ uri: String) -> UIImage? {

@@ -108,7 +108,7 @@ public final class PairingSession {
         }
     }
 
-    /// Stops a pairing in flight. Called when the screen goes away, which is the point.
+    /// Stops a pairing in flight or resets the error screen on request.
     ///
     /// A pairing that already succeeded is left alone. The screen showing the code disappears *because*
     /// it succeeded, and its `onDisappear` arrives after the state has moved on — so treating that as a
@@ -116,15 +116,19 @@ public final class PairingSession {
     public func cancel() {
         if case .paired = state { return }
 
-        work?.cancel()
-        work = nil
-        state = .idle
+        reset()
     }
 
     /// Forgets the pairing entirely.
     public func unpair() {
-        cancel()
         store.clear()
+        reset()
+    }
+
+    private func reset() {
+        work?.cancel()
+        work = nil
+        state = .idle
     }
 
     private func run(server: URL) async {
@@ -136,18 +140,17 @@ public final class PairingSession {
             }
 
             let grant = try await client.requestDeviceCode(core: core, label: label)
+            try Task.checkCancellation()
             state = .awaitingApproval(grant, serverName: bootstrap.serverName)
 
             let coreToken = try await awaitApproval(core: core, grant: grant)
 
-            // Core checks the redirect against the app's **installed** endpoint origins, so the address
-            // a viewer typed is only ever accepted when it happens to be one. A television reaching a
-            // server across the room types its address on this network, which Core has never heard of —
-            // and the refusal lands after the code has been approved, the most expensive place to fail.
-            // So the server names the origin it is installed under, and that is what gets sent.
+            // Legacy Core checks the redirect against the app's installed endpoints. Bootstrap can
+            // identify an installed origin even when the viewer entered a local streaming address.
             let redirect = bootstrap.pairingOrigin.flatMap(URL.init(string:))
             let identity = try await client.exchange(
                 core: core, appId: bootstrap.appId, redirectUri: redirect ?? server, coreToken: coreToken)
+            try Task.checkCancellation()
 
             let paired = PairedServer(
                 server: server,
@@ -165,6 +168,7 @@ public final class PairingSession {
         } catch is CancellationError {
             // The screen went away. Not a failure, and not something to report.
         } catch {
+            guard !Task.isCancelled else { return }
             state = .failed(error as? PairingError ?? .unreachable("\(error)"))
         }
     }

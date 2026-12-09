@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import MediaServerAPI
 import OpenAPIRuntime
@@ -19,7 +20,7 @@ public struct URLSessionTransport: HTTPTransport {
         configuration.httpCookieStorage = nil
         configuration.httpShouldSetCookies = false
         configuration.timeoutIntervalForRequest = 15
-        session = URLSession(configuration: configuration)
+        session = URLSession(configuration: configuration, delegate: NoRedirects(), delegateQueue: nil)
     }
 
     public func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
@@ -30,13 +31,18 @@ public struct URLSessionTransport: HTTPTransport {
 
         return (data, http)
     }
+
+    private final class NoRedirects: NSObject, URLSessionTaskDelegate {
+        func urlSession(
+            _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+            newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void
+        ) {
+            completionHandler(nil)
+        }
+    }
 }
 
-/// The four calls that turn a typed-in address into a credential this app may use.
-///
-/// None of it is invented here. Core's device authorization flow issues the credential and the
-/// app-identity exchange narrows it; the app writes no authentication of its own, which is the rule the
-/// platform sets and the reason this is four calls rather than a login screen.
+/// Uses Hosty's device authorization and app identity protocols to sign in without a browser.
 public struct PairingClient: Sendable {
     private let transport: any HTTPTransport
 
@@ -141,29 +147,37 @@ public struct PairingClient: Sendable {
 
     // MARK: - 4. Narrowing it to this app
 
-    /// Exchanges a Core access token for one audience-scoped to the app, in the two calls Core wants.
-    ///
-    /// The bearer form is what makes this work with no browser: a bearer-presented Core session is
-    /// deliberately exempt from the CSRF check that would otherwise need a cookie and a header this
-    /// client has no way to obtain.
-    ///
-    /// `redirectUri` is not followed and nothing navigates — the authorization code comes back in the
-    /// body. It is still checked, and checked strictly: it must share an origin with one of the app's
-    /// installed endpoints. The address the viewer typed is exactly that origin, which is why it is
-    /// what gets sent.
+    /// Gets an app-scoped grant. On protocol 2, the installed web service redeems a proof-bound code
+    /// with its own service credential.
     public func exchange(core: URL, appId: String, redirectUri: URL, coreToken: String) async throws -> AppIdentity {
+        let proof: AppCodeProof?
+        if try await requiresAppCodeProof(core: core) {
+            let origin = try await appWebOrigin(core: core, appId: appId, coreToken: coreToken)
+            proof = AppCodeProof(origin: origin)
+        } else {
+            proof = nil
+        }
+
         var authorize = URLRequest(url: core.appendingPathComponent("api/auth/apps/authorize"))
         authorize.httpMethod = "POST"
         authorize.setValue("application/json", forHTTPHeaderField: "Content-Type")
         authorize.setValue("Bearer \(coreToken)", forHTTPHeaderField: "Authorization")
-        authorize.httpBody = try JSONEncoder().encode(
-            ["appId": appId, "redirectUri": redirectUri.absoluteString])
+        var authorization = ["appId": appId, "redirectUri": (proof?.origin ?? redirectUri).absoluteString]
+        if let proof {
+            authorization["codeChallenge"] = proof.challenge
+            authorization["codeChallengeMethod"] = "S256"
+        }
+        authorize.httpBody = try JSONEncoder().encode(authorization)
 
         let (authorizeData, authorizeResponse) = try await send(authorize)
         guard authorizeResponse.statusCode == 200,
               let code = try? JSONDecoder.pairing.decode(AuthorizeAnswer.self, from: authorizeData).code
         else {
             throw error(from: authorizeData, status: authorizeResponse.statusCode)
+        }
+
+        if let proof {
+            return try await redeemAppCode(code, proof: proof)
         }
 
         var token = URLRequest(url: core.appendingPathComponent("api/auth/apps/token"))
@@ -179,6 +193,87 @@ public struct PairingClient: Sendable {
         }
 
         return AppIdentity(accessToken: identity.accessToken, expiresAt: identity.expiresAt)
+    }
+
+    private func requiresAppCodeProof(core: URL) async throws -> Bool {
+        let metadata = URLRequest(
+            url: core.appendingPathComponent("api/auth/apps/protocol"),
+            cachePolicy: .reloadIgnoringLocalAndRemoteCacheData)
+        let (data, response) = try await send(metadata)
+        if response.statusCode == 200,
+           let protocolInfo = try? JSONDecoder().decode(AppAuthProtocol.self, from: data),
+           protocolInfo.version == 2 {
+            return true
+        }
+
+        // A missing protocol route is only trustworthy on a verified legacy Core.
+        if response.statusCode == 404 {
+            let statusRequest = URLRequest(url: core.appendingPathComponent("api/core/status"))
+            let (statusData, statusResponse) = try await send(statusRequest)
+            if statusResponse.statusCode == 200,
+               let status = try? JSONDecoder().decode(CoreStatus.self, from: statusData),
+               status.supportsLegacyAppAuth {
+                return false
+            }
+        } else if response.statusCode != 200 {
+            throw error(from: data, status: response.statusCode)
+        }
+
+        throw PairingError.server(
+            code: "app_auth_protocol_unavailable", message: "Could not verify the Hosty sign-in protocol.")
+    }
+
+    private func appWebOrigin(core: URL, appId: String, coreToken: String) async throws -> URL {
+        var request = URLRequest(url: core.appendingPathComponent("api/apps"))
+        request.setValue("Bearer \(coreToken)", forHTTPHeaderField: "Authorization")
+        let (data, response) = try await send(request)
+        guard response.statusCode == 200 else { throw error(from: data, status: response.statusCode) }
+
+        guard let directory = try? JSONDecoder().decode(AppDirectory.self, from: data) else {
+            throw PairingError.server(code: "app_directory_invalid", message: "Could not read the Hosty app directory.")
+        }
+        guard let app = directory.apps.first(where: { $0.id == appId }) else {
+            throw PairingError.notAssigned
+        }
+        guard let endpoint = app.endpoints.first(where: { $0.key == "ui" && $0.isPublic }),
+              let origin = [endpoint.publicOrigin, endpoint.browserOrigin, endpoint.localOrigin, endpoint.url]
+                .compactMap({ $0.flatMap(Self.appOrigin) }).first
+        else {
+            throw PairingError.server(
+                code: "app_web_origin_missing", message: "Hosty did not advertise a Media Server web address for sign-in.")
+        }
+        return origin
+    }
+
+    private static func appOrigin(_ address: String) -> URL? {
+        guard let components = URLComponents(string: address),
+              let host = components.host, !host.isEmpty,
+              components.user == nil, components.password == nil,
+              components.query == nil, components.fragment == nil,
+              components.path.isEmpty || components.path == "/",
+              components.scheme == "https" || (components.scheme == "http" && PairingSession.isOnThisNetwork(host))
+        else { return nil }
+        return PairingSession.normalise(address)
+    }
+
+    private func redeemAppCode(_ code: String, proof: AppCodeProof) async throws -> AppIdentity {
+        var request = URLRequest(url: proof.origin.appendingPathComponent("api/auth/app-code"))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(proof.origin.absoluteString, forHTTPHeaderField: "Origin")
+        request.httpBody = try JSONEncoder().encode(["code": code, "codeVerifier": proof.verifier])
+
+        let (data, response) = try await send(request)
+        guard response.statusCode == 200 else {
+            let failure = try? JSONDecoder().decode(AppCodeError.self, from: data)
+            throw PairingError.server(code: failure?.code ?? "http_\(response.statusCode)",
+                message: failure?.message ?? "Media Server could not finish sign-in (HTTP \(response.statusCode)).")
+        }
+        guard let grant = try? JSONDecoder().decode(AppCodeGrant.self, from: data),
+              !grant.accessToken.isEmpty, grant.expiresInSeconds > 0 else {
+            throw PairingError.server(code: "app_grant_invalid", message: "Media Server returned an invalid sign-in token.")
+        }
+        return AppIdentity(accessToken: grant.accessToken, expiresAt: Date().addingTimeInterval(grant.expiresInSeconds))
     }
 
     // MARK: - Plumbing
@@ -232,6 +327,77 @@ public struct PairingClient: Sendable {
     private struct TokenAnswer: Decodable {
         let accessToken: String
         let expiresAt: Date
+    }
+
+    private struct AppAuthProtocol: Decodable {
+        let version: Int
+    }
+
+    private struct CoreStatus: Decodable {
+        let component: String
+        let status: String
+        let version: String
+
+        var supportsLegacyAppAuth: Bool {
+            let parts = version.split(separator: ".", omittingEmptySubsequences: false)
+            guard component == "hosty-core", status == "running", parts.count == 3,
+                  let minor = Int(parts[1]), (73..<120).contains(minor), let patch = Int(parts[2]),
+                  patch >= 0 else { return false }
+            return version == "0.\(minor).\(patch)"
+        }
+    }
+
+    private struct AppDirectory: Decodable {
+        struct App: Decodable {
+            let id: String
+            let endpoints: [Endpoint]
+        }
+
+        struct Endpoint: Decodable {
+            let key: String
+            let isPublic: Bool
+            let publicOrigin: String?
+            let browserOrigin: String?
+            let localOrigin: String?
+            let url: String?
+
+            enum CodingKeys: String, CodingKey {
+                case key, publicOrigin, browserOrigin, localOrigin, url
+                case isPublic = "public"
+            }
+        }
+
+        let apps: [App]
+    }
+
+    private struct AppCodeProof {
+        let origin: URL
+        let verifier: String
+        let challenge: String
+
+        init(origin: URL) {
+            self.origin = origin
+            let verifier = Self.base64URL(Data((0..<32).map { _ in UInt8.random(in: .min ... .max) }))
+            self.verifier = verifier
+            challenge = Self.base64URL(Data(SHA256.hash(data: Data(verifier.utf8))))
+        }
+
+        private static func base64URL(_ data: Data) -> String {
+            data.base64EncodedString()
+                .replacingOccurrences(of: "+", with: "-")
+                .replacingOccurrences(of: "/", with: "_")
+                .replacingOccurrences(of: "=", with: "")
+        }
+    }
+
+    private struct AppCodeGrant: Decodable {
+        let accessToken: String
+        let expiresInSeconds: TimeInterval
+    }
+
+    private struct AppCodeError: Decodable {
+        let code: String
+        let message: String?
     }
 
     private struct ErrorAnswer: Decodable {

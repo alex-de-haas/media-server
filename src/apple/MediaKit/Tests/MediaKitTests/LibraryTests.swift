@@ -126,11 +126,26 @@ struct ServerSessionTests {
 
     final class StubTransportForCore: HTTPTransport, @unchecked Sendable {
         private let lock = NSLock()
+        private let beforeToken: @Sendable () async -> Void
         private(set) var calls = 0
+
+        init(beforeToken: @escaping @Sendable () async -> Void = {}) {
+            self.beforeToken = beforeToken
+        }
 
         func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
             let path = request.url?.path ?? ""
-            lock.withLock { if path.contains("apps/token") { calls += 1 } }
+            if path == "/api/auth/apps/protocol" {
+                return (Data(), HTTPURLResponse(url: request.url!, statusCode: 404, httpVersion: nil, headerFields: nil)!)
+            }
+            if path == "/api/core/status" {
+                let body = #"{"component":"hosty-core","status":"running","version":"0.119.0"}"#
+                return (Data(body.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            }
+            if path.contains("apps/token") {
+                lock.withLock { calls += 1 }
+                await beforeToken()
+            }
 
             let body = path.contains("apps/authorize")
                 ? #"{"code":"c","redirectUri":"x","expiresAt":"2030-01-01T00:00:00Z"}"#
@@ -168,6 +183,33 @@ struct ServerSessionTests {
         _ = try await session.api().getNativeV1Sync(query: .init(cursor: nil)).ok
 
         #expect(store.load()?.identity.accessToken == "fresh-token")
+    }
+
+    @Test("Signing out prevents an in-flight refresh from restoring the credential")
+    func signOutDuringRefresh() async throws {
+        let (started, markStarted) = AsyncStream<Void>.makeStream()
+        let (finishRefresh, allowRefreshToFinish) = AsyncStream<Void>.makeStream()
+        let core = StubTransportForCore {
+            markStarted.yield(())
+            for await _ in finishRefresh { break }
+        }
+        let store = InMemoryCredentialStore(pairing())
+        let surface = SurfaceStub(["/native/v1/sync": [(401, "")]])
+        let session = ServerSession(
+            paired: pairing(), store: store,
+            pairing: PairingClient(transport: core, surface: surface), transport: surface)
+        let request = Task {
+            try await session.api().getNativeV1Sync(query: .init(cursor: nil))
+        }
+        for await _ in started { break }
+
+        session.signOut()
+        allowRefreshToFinish.finish()
+        _ = try await request.value
+
+        #expect(session.credentialLost)
+        #expect(store.load() == nil)
+        #expect(surface.tokensSeen == ["Bearer old-token"])
     }
 
     @Test("Several requests failing together produce one exchange, not one each")

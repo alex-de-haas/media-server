@@ -1,6 +1,6 @@
 ---
 created: 2026-08-10
-updated: 2026-10-01
+updated: 2026-12-09
 summary: The first-party Apple client that pairs a television with a server, browses the library and plays it through server-side repackaging.
 ---
 
@@ -65,10 +65,12 @@ client a full path into any runtime app, and this walks it:
 3. Someone approves it in Shell → Settings → Access tokens, from anything with a browser.
 4. `POST {core}/api/auth/device/token`, polled no faster than Core asks and no longer than
    the code lives, collects a Core access token.
-5. `POST {core}/api/auth/apps/authorize` with that token as a **bearer** — a
-   bearer-presented Core session is deliberately CSRF-exempt, which is exactly what lets a
-   device with no cookie jar do this — then `POST {core}/api/auth/apps/token` narrows it to
-   an app identity token.
+5. On Hosty app-auth protocol 2, the client uses that token as a bearer to discover Media Server's
+   installed web origin through `GET {core}/api/apps`. It submits a fresh S256 code challenge to
+   `POST {core}/api/auth/apps/authorize` using the web origin as the redirect.
+6. The client sends the one-time code and verifier to `POST {web}/api/auth/app-code`. The web
+   service redeems the code with its own service credential. The client keeps the resulting
+   app-scoped token for the streaming address entered in step 1.
 
 ### The address, and why a bare one is not always `https`
 
@@ -93,7 +95,8 @@ The app carries the matching App Transport Security exception, `NSAllowsLocalNet
 that one. A server out on the internet must still present a valid certificate, which is the part
 worth keeping. A typed scheme always wins over the assumption.
 
-One constraint had to be read out of Core rather than guessed: `redirectUri` on step 5 is
+On verified legacy Core releases, the client redeems the code directly with Core.
+`redirectUri` on that path is
 checked against the app's installed endpoint origins, even though nothing navigates and the
 authorization code comes back in the body.
 
@@ -147,10 +150,9 @@ too many pending requests, a code nobody approved in time, an approval declined,
 with no access, a credential the host now refuses. "Could not sign in" is the answer that
 helps nobody, so it is not one of them.
 
-**Only a refusal forgets the pairing.** A revoked credential or an unassigned account is
-over; a server that was asleep when the television woke up is not, and treating the second
-like the first would mean re-pairing a device every time the network is slow at breakfast.
-So a transient failure keeps the credential and stays paired.
+A revoked credential or an unassigned account ends the pairing. A transient failure keeps the
+credential and stays paired. **Sign out** in Settings clears the saved credential and immediately
+returns to server address entry. A token refresh in progress cannot restore the cleared credential.
 
 ## The server's surface is generated, not transcribed
 
@@ -832,12 +834,14 @@ native group list and paged member routes using the generated Swift client.
 - **The pairing chain**, against a transport of canned answers — because every failure it
   has to handle is a state a real Core will not produce on request. Each poll answer maps to
   its own outcome; `approved` with no token is treated as expired rather than looped on; the
-  Core token is presented as a bearer; the redirect is the server's own origin; a missing
-  device route reads as "this host is too old" rather than a bare 404.
+  Core token is presented as a bearer. Protocol 2 uses the app's installed web origin and redeems
+  the code with its matching proof. The Core bearer never goes to the web endpoint, and an
+  unverifiable protocol cannot fall back to legacy exchange.
 - **The session**, as a state machine: a code reaches the screen before anyone is asked to
   wait, pending is waited through, cancelling stops the poll rather than leaving it asking
   in the background, a lapsed grant is re-minted silently, and a pairing that can no longer
-  be refreshed is forgotten rather than half-kept.
+  be refreshed is forgotten. Signing out clears the stored pairing, returns to address entry,
+  and allows a new sign-in even if a refresh was in progress.
 - **What a viewer types**, which is not a URL: a bare host, an explicit scheme, a stray
   path, and nonsense that must be refused before anything reaches the network.
 - **The bootstrap against the committed contract**, not against the model: `surfaceVersion`
