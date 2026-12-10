@@ -1,0 +1,34 @@
+name: Node 24.24.0 Web image verification
+on:
+  push:
+    branches: [jarvis/verify-node-24-24-0-media]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Web image (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            platform: linux/amd64
+          - runner: ubuntu-24.04-arm
+            platform: linux/arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: a63b8fbb4451c3c04a058282b886e41ed800a372
+          persist-credentials: false
+      - name: Build exact PR Web image and check Node.js
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "a63b8fbb4451c3c04a058282b886e41ed800a372"
+          docker build --platform "${{ matrix.platform }}" --tag media-node-verification:local ./src/web
+          version="$(docker run --rm --network none --platform "${{ matrix.platform }}" --entrypoint node media-node-verification:local --version)"
+          echo "Runtime version: $version"
+          test "$version" = "v24.24.0"
