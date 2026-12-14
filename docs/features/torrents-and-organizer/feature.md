@@ -60,6 +60,19 @@ If the engine closes the event stream, the connection fails or the transport can
 the request, Media Server retries after two seconds. Stopping Media Server interrupts
 both the active request and the retry delay.
 
+Torrent and Transcode use the same ordered SSE reader. On each connection the
+Torrent client subscribes before refreshing `/downloads`, VPN and DHT. A valid
+download list reconciles the cache by info hash. It removes missing downloads
+and their file lists. A failed or invalid response leaves the cache intact.
+Local adds and removals during the request take precedence over the list.
+
+The client uses the engine's registration time and elapsed time when available
+to discard stale progress. A late frame cannot rewind a completed download.
+The client retrieves the registered file paths before reporting a recovered
+completion and retries a failed file lookup on subsequent complete progress.
+The timer and the event handler check the saved state under the same download
+lock so the transition queues ingest once.
+
 Engine capabilities (driven through `ITorrentEngine`):
 
 - Magnet links and `.torrent` files.
@@ -533,6 +546,9 @@ Backend tests should use xUnit. Required coverage:
 - Check that a cancelled HTTP request, a connection error and an end-of-stream each
   lead to one new subscription that delivers the next event. Stop during a pending
   request or the retry delay and verify that no new subscription opens.
+- Complete one download and remove another during a disconnect. Replay old
+  progress, repeat completion and verify paths, removal and a single ingest.
+  Race a slow list against adds and deletes and reject malformed lists.
 - `RemoteTorrentEngine` against a stubbed engine: `/vpn/profiles` parses, a bare
   `404` from an older engine reads as `null`, `PUT /vpn/profile` sends `{ id }` and
   relays the engine's own message on refusal (a bare `404` explains the version gap).

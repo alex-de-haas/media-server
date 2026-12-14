@@ -184,7 +184,8 @@ their external tracks still match the recorded paths. It leaves other completed
 jobs in history. A missing entry can mean the operator removed or renamed a
 version or track, so the upgrade never reimports historical files automatically.
 
-The client refreshes the engine job list after subscribing to its event stream.
+The shared engine event reader opens the subscription before the Transcode client
+refreshes its job list. It delivers buffered events in order after the refresh.
 It checks individual jobs directly after one minute without an update.
 A delayed progress frame cannot replace a terminal snapshot.
 

@@ -40,7 +40,11 @@ public sealed record TorrentSnapshot(
     long? RemainingBytes = null,
     int? TotalPieces = null,
     int? CompletePieces = null,
-    long? EtaSeconds = null);
+    long? EtaSeconds = null,
+    // Older engines lack these ordering hints. AddedAt identifies a registration
+    // within an engine session and ElapsedSeconds orders snapshots for it.
+    DateTimeOffset? AddedAt = null,
+    double? ElapsedSeconds = null);
 
 /// <summary>Status of the VPN tunnel the engine runs behind (engine-wide, not per-torrent).
 /// <see cref="Connected"/> is the primary signal; <see cref="ExitIp"/>/<see cref="ExitCountry"/> are a
