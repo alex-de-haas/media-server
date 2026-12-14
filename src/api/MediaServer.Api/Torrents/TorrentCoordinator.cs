@@ -227,7 +227,7 @@ public sealed class TorrentCoordinator(
         await EnqueueIngestAsync(database, pipelineQueue, download.Id);
     }
 
-    private async Task HandleCompletedAsync(string infoHash)
+    internal async Task HandleCompletedAsync(string infoHash)
     {
         using var scope = scopeFactory.CreateScope();
         var database = scope.ServiceProvider.GetRequiredService<MediaServerDbContext>();
@@ -243,21 +243,21 @@ public sealed class TorrentCoordinator(
             return;
         }
 
-        // Ensure source files exist (a re-added complete torrent may skip the metadata path).
-        await fileService.UpsertSourceFilesAsync(download.Id, engine.GetFiles(infoHash), CancellationToken.None);
-        if (await BlockSeriesDiscAsync(database, download, engine.GetFiles(infoHash))) return;
+        // A timer tick or event may refer to a removed registration. Recheck under the
+        // download gate and use files only while the same complete snapshot is current.
+        // If a fresh frame raced this read, the next progress tick retries it.
+        if (download.State is DownloadState.Completed or DownloadState.Seeding or DownloadState.StoppedSeeding) return;
+        if (engine.GetSnapshot(infoHash) is not { Complete: true } completed) return;
+        var files = engine.GetFiles(infoHash);
+        if (files.Count == 0 || engine.GetSnapshot(infoHash) != completed) return;
+        await fileService.UpsertSourceFilesAsync(download.Id, files, CancellationToken.None);
+        if (await BlockSeriesDiscAsync(database, download, files)) return;
 
-        if (download.State is not (DownloadState.Completed or DownloadState.Seeding or DownloadState.StoppedSeeding))
-        {
-            // Completion advances import independently of seed retention. The pipeline owns the
-            // acknowledged engine-release barrier for downloads that should not keep seeding.
-            download.State = download.KeepSeeding ? DownloadState.Seeding : DownloadState.Completed;
-            download.CompletedAt = DateTimeOffset.UtcNow;
-            download.RetainedBytes = engine.GetSnapshot(infoHash)?.SizeBytes ?? engine.GetFiles(infoHash).Sum(x => x.Length);
-            await database.SaveChangesAsync();
-
-            // Organize owns the acknowledged stop/remove barrier before moving files.
-        }
+        // Organize owns the acknowledged stop/remove barrier before moving files.
+        download.State = download.KeepSeeding ? DownloadState.Seeding : DownloadState.Completed;
+        download.CompletedAt = DateTimeOffset.UtcNow;
+        download.RetainedBytes = completed.SizeBytes;
+        await database.SaveChangesAsync();
 
         await notifier.DownloadStateChangedAsync(new DownloadStateChanged(download.Id, download.State.ToString(), download.Name));
         await EnqueueIngestAsync(database, pipelineQueue, download.Id);

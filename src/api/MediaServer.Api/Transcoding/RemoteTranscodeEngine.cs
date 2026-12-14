@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using MediaServer.Api.Configuration;
+using MediaServer.Api.Realtime;
 
 namespace MediaServer.Api.Transcoding;
 
@@ -29,8 +30,7 @@ public sealed class RemoteTranscodeEngine : ITranscodeEngine, IHostedService, ID
     private static readonly TimeSpan StaleAfter = TimeSpan.FromMinutes(1);
     private readonly TimeProvider _clock;
 
-    private CancellationTokenSource? _cts;
-    private Task? _streamLoop;
+    private readonly EngineEventStream _events;
 
     public RemoteTranscodeEngine(HttpClient http, MediaServerSettings settings, ILogger<RemoteTranscodeEngine> logger, TimeProvider? clock = null)
     {
@@ -38,6 +38,11 @@ public sealed class RemoteTranscodeEngine : ITranscodeEngine, IHostedService, ID
         _settings = settings;
         _logger = logger;
         _clock = clock ?? TimeProvider.System;
+        _events = new EngineEventStream(http, logger, RefreshJobsAsync, (data, _) =>
+        {
+            HandleEvent(data);
+            return Task.CompletedTask;
+        });
     }
 
     public event EventHandler<string>? JobStarted;
@@ -47,8 +52,7 @@ public sealed class RemoteTranscodeEngine : ITranscodeEngine, IHostedService, ID
     public async Task StartAsync(CancellationToken cancellationToken)
     {
         await RefreshJobsAsync(cancellationToken);
-        _cts = new CancellationTokenSource();
-        _streamLoop = ConsumeEventsAsync(_cts.Token);
+        _events.Start();
         _logger.LogInformation("Remote transcode engine bound to {Url}.", _settings.TranscodeEngineUrl);
     }
 
@@ -69,21 +73,7 @@ public sealed class RemoteTranscodeEngine : ITranscodeEngine, IHostedService, ID
         }
     }
 
-    public async Task StopAsync(CancellationToken cancellationToken)
-    {
-        _cts?.Cancel();
-        if (_streamLoop is not null)
-        {
-            try
-            {
-                await _streamLoop.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
-            }
-            catch (Exception exception) when (exception is OperationCanceledException or TimeoutException)
-            {
-                // Best-effort shutdown.
-            }
-        }
-    }
+    public Task StopAsync(CancellationToken cancellationToken) => _events.StopAsync(cancellationToken);
 
     public async Task<JobDescriptor> CreateAsync(TranscodeJobRequest request, CancellationToken cancellationToken)
     {
@@ -294,60 +284,6 @@ public sealed class RemoteTranscodeEngine : ITranscodeEngine, IHostedService, ID
         return cts;
     }
 
-    private async Task ConsumeEventsAsync(CancellationToken cancellationToken)
-    {
-        while (!cancellationToken.IsCancellationRequested)
-        {
-            try
-            {
-                using var response = await _http.GetAsync("/events", HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-                response.EnsureSuccessStatusCode();
-
-                // Subscribe first. The stream buffers changes while we recover any missed final events.
-                await RefreshJobsAsync(cancellationToken);
-                await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
-                using var reader = new StreamReader(stream);
-
-                string? data = null;
-                while (!cancellationToken.IsCancellationRequested)
-                {
-                    var line = await reader.ReadLineAsync(cancellationToken);
-                    if (line is null)
-                    {
-                        break;
-                    }
-
-                    if (line.StartsWith("data:", StringComparison.Ordinal))
-                    {
-                        data = line[5..].Trim();
-                    }
-                    else if (line.Length == 0 && data is not null)
-                    {
-                        HandleEvent(data);
-                        data = null;
-                    }
-                }
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                return;
-            }
-            catch (Exception exception)
-            {
-                _logger.LogWarning(exception, "Transcode event stream dropped; reconnecting.");
-            }
-
-            try
-            {
-                await Task.Delay(TimeSpan.FromSeconds(2), cancellationToken);
-            }
-            catch (OperationCanceledException)
-            {
-                return;
-            }
-        }
-    }
-
     private void HandleEvent(string data)
     {
         RemoteEvent? evt;
@@ -388,14 +324,7 @@ public sealed class RemoteTranscodeEngine : ITranscodeEngine, IHostedService, ID
 
     public void Dispose()
     {
-        // The same instance is registered three ways (RemoteTranscodeEngine, ITranscodeEngine, and the hosted
-        // service), so the DI container can dispose it more than once. Take the CTS atomically so Dispose is
-        // idempotent — a second pass must not Cancel/Dispose an already-disposed source.
-        if (Interlocked.Exchange(ref _cts, null) is { } cts)
-        {
-            cts.Cancel();
-            cts.Dispose();
-        }
+        _events.Dispose();
 
         _http.Dispose(); // Owned: created per-instance in Program.cs.
     }

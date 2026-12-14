@@ -1,8 +1,8 @@
-using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using MediaServer.Api.Configuration;
+using MediaServer.Api.Realtime;
 
 namespace MediaServer.Api.Torrents;
 
@@ -25,8 +25,8 @@ public sealed class RemoteTorrentEngine : ITorrentEngine, IHostedService, IDispo
     private readonly HttpClient _http;
     private readonly MediaServerSettings _settings;
     private readonly ILogger<RemoteTorrentEngine> _logger;
-    private readonly ConcurrentDictionary<string, TorrentSnapshot> _snapshots = new(StringComparer.OrdinalIgnoreCase);
-    private readonly ConcurrentDictionary<string, IReadOnlyList<TorrentFileInfo>> _files = new(StringComparer.OrdinalIgnoreCase);
+    private readonly TorrentRoster _roster = new();
+    private readonly EngineEventStream _events;
 
     // Latest VPN tunnel status: seeded from GET /vpn on connect, kept live by the `vpn` SSE event.
     private volatile VpnStatus? _vpn;
@@ -35,14 +35,12 @@ public sealed class RemoteTorrentEngine : ITorrentEngine, IHostedService, IDispo
     // against a torrent-engine older than 0.7.0, which has neither — the UI then hides the indicator.
     private volatile DhtStatus? _dht;
 
-    private CancellationTokenSource? _cts;
-    private Task? _streamLoop;
-
     public RemoteTorrentEngine(HttpClient http, MediaServerSettings settings, ILogger<RemoteTorrentEngine> logger)
     {
         _http = http;
         _settings = settings;
         _logger = logger;
+        _events = new EngineEventStream(http, logger, OnConnectedAsync, HandleEventAsync);
     }
 
     public event EventHandler<string>? MetadataReceived;
@@ -53,43 +51,37 @@ public sealed class RemoteTorrentEngine : ITorrentEngine, IHostedService, IDispo
 
     public async Task StartAsync(CancellationToken cancellationToken)
     {
-        // Seed the snapshot cache so progress/list calls work immediately after a restart while the
-        // event stream is still connecting.
-        try
-        {
-            using var cts = ControlCts(cancellationToken);
-            var snapshots = await _http.GetFromJsonAsync<List<TorrentSnapshot>>("/downloads", Json, cts.Token);
-            foreach (var snapshot in snapshots ?? [])
-            {
-                _snapshots[snapshot.InfoHash] = snapshot;
-            }
-        }
-        catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
-        {
-            _logger.LogWarning(exception, "Could not seed torrent state from {Url}; will populate from the event stream.", _settings.TorrentEngineUrl);
-        }
-
+        await RefreshDownloadsAsync(recover: false, cancellationToken);
         await SeedVpnAsync(cancellationToken);
         await SeedDhtAsync(cancellationToken);
-
-        _cts = new CancellationTokenSource();
-        _streamLoop = Task.Run(() => ConsumeEventsAsync(_cts.Token));
+        _events.Start();
         _logger.LogInformation("Remote torrent engine bound to {Url}.", _settings.TorrentEngineUrl);
     }
 
-    public async Task StopAsync(CancellationToken cancellationToken)
+    public Task StopAsync(CancellationToken cancellationToken) => _events.StopAsync(cancellationToken);
+
+    private async Task OnConnectedAsync(CancellationToken ct)
     {
-        _cts?.Cancel();
-        if (_streamLoop is not null)
+        await RefreshDownloadsAsync(recover: true, ct);
+        await SeedVpnAsync(ct);
+        await SeedDhtAsync(ct);
+    }
+
+    private async Task RefreshDownloadsAsync(bool recover, CancellationToken ct)
+    {
+        try
         {
-            try
-            {
-                await _streamLoop.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
-            }
-            catch (Exception exception) when (exception is OperationCanceledException or TimeoutException)
-            {
-                // Best-effort shutdown.
-            }
+            var revision = _roster.Revision;
+            using var timeout = ControlCts(ct);
+            var snapshots = await _http.GetFromJsonAsync<List<TorrentSnapshot>>("/downloads", Json, timeout.Token)
+                ?? throw new InvalidDataException("Empty download list response.");
+            var completed = _roster.Reconcile(snapshots, revision);
+            if (recover)
+                foreach (var entry in completed) await CompleteAsync(entry, timeout.Token);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            _logger.LogWarning(exception, "Could not refresh torrent state from {Url}.", _settings.TorrentEngineUrl);
         }
     }
 
@@ -109,6 +101,7 @@ public sealed class RemoteTorrentEngine : ITorrentEngine, IHostedService, IDispo
             autoStart);
 
         using var cts = ControlCts(cancellationToken);
+        var revision = _roster.Revision;
         using var response = await _http.PostAsJsonAsync("/downloads", request, Json, cts.Token);
 
         // Surface the engine's own error (e.g. an unknown mountLabel — a downloads mount whose host path /
@@ -127,8 +120,7 @@ public sealed class RemoteTorrentEngine : ITorrentEngine, IHostedService, IDispo
                     await check.Content.ReadFromJsonAsync<TorrentSnapshot>(Json, cts.Token) is { } registered &&
                     string.Equals(registered.InfoHash, existing.InfoHash, StringComparison.OrdinalIgnoreCase))
                 {
-                    _snapshots.TryAdd(existing.InfoHash, registered);
-                    await RefreshRegisteredFilesAsync(existing.InfoHash, cts.Token);
+                    await RefreshRegisteredFilesAsync(registered, revision, cts.Token);
                     return existing;
                 }
             }
@@ -140,8 +132,9 @@ public sealed class RemoteTorrentEngine : ITorrentEngine, IHostedService, IDispo
 
         var descriptor = await response.Content.ReadFromJsonAsync<TorrentDescriptor>(Json, cts.Token)
             ?? throw new InvalidOperationException("torrent-engine returned an empty descriptor.");
-        SeedInitial(descriptor);
-        await RefreshRegisteredFilesAsync(descriptor.InfoHash, cts.Token);
+        var initial = new TorrentSnapshot(descriptor.InfoHash, descriptor.Name, "Downloading",
+            Complete: false, 0, 0, 0, 0, 0, descriptor.TotalSize ?? 0);
+        await RefreshRegisteredFilesAsync(initial, revision, cts.Token);
         return descriptor;
     }
 
@@ -173,15 +166,14 @@ public sealed class RemoteTorrentEngine : ITorrentEngine, IHostedService, IDispo
         using var cts = ControlCts(cancellationToken);
         using var response = await _http.DeleteAsync($"/downloads/{infoHash}?deleteFiles={deleteFiles.ToString().ToLowerInvariant()}", cts.Token);
         if (response.StatusCode != HttpStatusCode.NotFound) response.EnsureSuccessStatusCode();
-        _snapshots.TryRemove(infoHash, out _);
-        _files.TryRemove(infoHash, out _);
+        _roster.Remove(infoHash);
     }
 
-    public TorrentSnapshot? GetSnapshot(string infoHash) => _snapshots.GetValueOrDefault(infoHash);
+    public TorrentSnapshot? GetSnapshot(string infoHash) => _roster.Get(infoHash);
 
-    public IReadOnlyList<TorrentSnapshot> GetAllSnapshots() => _snapshots.Values.ToList();
+    public IReadOnlyList<TorrentSnapshot> GetAllSnapshots() => _roster.All();
 
-    public IReadOnlyList<TorrentFileInfo> GetFiles(string infoHash) => _files.GetValueOrDefault(infoHash) ?? [];
+    public IReadOnlyList<TorrentFileInfo> GetFiles(string infoHash) => _roster.Files(infoHash);
 
     public VpnStatus? GetVpnStatus() => _vpn;
 
@@ -244,20 +236,13 @@ public sealed class RemoteTorrentEngine : ITorrentEngine, IHostedService, IDispo
         }
     }
 
-    private void SeedInitial(TorrentDescriptor descriptor)
+    private async Task RefreshRegisteredFilesAsync(TorrentSnapshot initial, long revision, CancellationToken ct)
     {
-        _snapshots.TryAdd(descriptor.InfoHash, new TorrentSnapshot(
-            descriptor.InfoHash, descriptor.Name, "Downloading", Complete: false, 0, 0, 0, 0, 0, descriptor.TotalSize ?? 0));
-    }
-
-    private async Task RefreshRegisteredFilesAsync(string infoHash, CancellationToken cancellationToken)
-    {
-        // Add/inspect descriptors describe metadata, not necessarily the manager's physical layout.
-        // In particular, older engines prefix a single-file torrent's name twice in that response.
-        // Only /files (also used by SSE handlers) is authoritative for save-relative paths. Never
-        // overwrite its cache with a late add response, and re-notify consumers on an idempotent add.
-        await CacheFilesAsync(infoHash, cancellationToken);
-        if (GetFiles(infoHash).Count > 0) MetadataReceived?.Invoke(this, infoHash);
+        // Only /files describes the manager's physical layout. Refresh and re-notify even
+        // after a confirmed duplicate, without overwriting a newer event with the descriptor.
+        if (_roster.Register(initial, revision) is not { } entry) return;
+        await CacheFilesAsync(entry, ct);
+        if (_roster.HasFiles(entry)) MetadataReceived?.Invoke(this, entry.Hash);
     }
 
     /// <summary>Translates the absolute local save directory (<c>{catalogRoot}/.incoming/{id}</c>) into the
@@ -293,63 +278,6 @@ public sealed class RemoteTorrentEngine : ITorrentEngine, IHostedService, IDispo
         var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         cts.CancelAfter(ControlTimeout);
         return cts;
-    }
-
-    private async Task ConsumeEventsAsync(CancellationToken cancellationToken)
-    {
-        while (!cancellationToken.IsCancellationRequested)
-        {
-            try
-            {
-                using var response = await _http.GetAsync("/events", HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-                response.EnsureSuccessStatusCode();
-
-                // The stream doesn't replay the last `vpn`/`dht` event to a fresh subscriber, so re-seed
-                // both on every (re)connect to recover the current status after a drop.
-                await SeedVpnAsync(cancellationToken);
-                await SeedDhtAsync(cancellationToken);
-
-                await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
-                using var reader = new StreamReader(stream);
-
-                string? data = null;
-                while (!cancellationToken.IsCancellationRequested)
-                {
-                    var line = await reader.ReadLineAsync(cancellationToken);
-                    if (line is null)
-                    {
-                        break;
-                    }
-
-                    if (line.StartsWith("data:", StringComparison.Ordinal))
-                    {
-                        data = line[5..].Trim();
-                    }
-                    else if (line.Length == 0 && data is not null)
-                    {
-                        await HandleEventAsync(data, cancellationToken);
-                        data = null;
-                    }
-                }
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                return;
-            }
-            catch (Exception exception)
-            {
-                _logger.LogWarning(exception, "Torrent event stream dropped; reconnecting.");
-            }
-
-            try
-            {
-                await Task.Delay(TimeSpan.FromSeconds(2), cancellationToken);
-            }
-            catch (OperationCanceledException)
-            {
-                return;
-            }
-        }
     }
 
     private async Task HandleEventAsync(string data, CancellationToken cancellationToken)
@@ -396,44 +324,53 @@ public sealed class RemoteTorrentEngine : ITorrentEngine, IHostedService, IDispo
             return;
         }
 
-        if (evt.Snapshot is not null)
+        var entry = _roster.Observe(evt.InfoHash, evt.Snapshot);
+        if (entry is null)
         {
-            _snapshots[evt.InfoHash] = evt.Snapshot;
+            // Some engines report errors without a snapshot.
+            if (evt.Type == "errored" && evt.Snapshot is null && !_roster.WasRemoved(evt.InfoHash))
+                DownloadErrored?.Invoke(this, evt.InfoHash);
+            return;
         }
 
         switch (evt.Type)
         {
             case "metadata-received":
-                await CacheFilesAsync(evt.InfoHash, cancellationToken);
-                MetadataReceived?.Invoke(this, evt.InfoHash);
+                if (await CacheFilesAsync(entry, cancellationToken)) MetadataReceived?.Invoke(this, evt.InfoHash);
                 break;
             case "completed":
-                await CacheFilesAsync(evt.InfoHash, cancellationToken);
-                DownloadCompleted?.Invoke(this, evt.InfoHash);
+                await CompleteAsync(entry, cancellationToken);
                 break;
             case "errored":
                 DownloadErrored?.Invoke(this, evt.InfoHash);
                 break;
-            // "progress": snapshot already cached above.
+            case "progress" when entry.Snapshot.Complete:
+                await CompleteAsync(entry, cancellationToken);
+                break;
         }
     }
 
-    // Fetch + cache the file list before raising the event, so the coordinator's synchronous GetFiles
-    // (called from its handlers) sees them.
-    private async Task CacheFilesAsync(string infoHash, CancellationToken cancellationToken)
+    private async Task CompleteAsync(TorrentRoster.Registration entry, CancellationToken ct)
+    {
+        // The coordinator reads files synchronously. A failed lookup can retry on the next
+        // complete progress frame, without sending duplicate completion notifications.
+        if (entry.CompletionSent) return;
+        if (!_roster.HasFiles(entry) && !await CacheFilesAsync(entry, ct)) return;
+        if (_roster.TryComplete(entry)) DownloadCompleted?.Invoke(this, entry.Hash);
+    }
+
+    private async Task<bool> CacheFilesAsync(TorrentRoster.Registration entry, CancellationToken cancellationToken)
     {
         try
         {
             using var cts = ControlCts(cancellationToken);
-            var files = await _http.GetFromJsonAsync<List<TorrentFileInfo>>($"/downloads/{infoHash}/files", Json, cts.Token);
-            if (files is not null)
-            {
-                _files[infoHash] = files;
-            }
+            var files = await _http.GetFromJsonAsync<List<TorrentFileInfo>>($"/downloads/{entry.Hash}/files", Json, cts.Token);
+            return files is { Count: > 0 } && _roster.StoreFiles(entry, files);
         }
         catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
-            _logger.LogWarning(exception, "Could not fetch files for {InfoHash}.", infoHash);
+            _logger.LogWarning(exception, "Could not fetch files for {InfoHash}.", entry.Hash);
+            return false;
         }
     }
 
@@ -521,8 +458,7 @@ public sealed class RemoteTorrentEngine : ITorrentEngine, IHostedService, IDispo
 
     public void Dispose()
     {
-        _cts?.Cancel();
-        _cts?.Dispose();
+        _events.Dispose();
         _http.Dispose(); // Owned: created per-instance in Program.cs.
     }
 
