@@ -15,7 +15,7 @@ namespace MediaServer.Api.Data.Migrations
         // If you encounter a merge conflict in the line below, it means you need to
         // discard one of the migration branches and recreate its migrations on top of
         // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-        public override string LastMigrationId => "20261209103134_AddJackettSettings";
+        public override string LastMigrationId => "20261214075240_PersistTranscodeImport";
 
         protected override void BuildModel(ModelBuilder modelBuilder)
         {
@@ -1674,6 +1674,12 @@ namespace MediaServer.Api.Data.Migrations
                     b.Property<string>("HardwareAcceleration")
                         .IsRequired()
                         .HasColumnType("TEXT");
+
+                    b.Property<string>("ImportDueAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("ImportFailures")
+                        .HasColumnType("INTEGER");
 
                     b.Property<string>("InputPath")
                         .IsRequired()

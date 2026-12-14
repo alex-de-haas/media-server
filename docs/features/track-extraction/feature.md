@@ -1,6 +1,6 @@
 ---
 created: 2026-08-07
-updated: 2026-10-26
+updated: 2026-12-14
 summary: Write a version's embedded audio and subtitle tracks out as files beside it, recorded as external streams.
 ---
 
@@ -169,6 +169,25 @@ reads like any other track. Importing is idempotent on `(source, path)`, because
 completion is observed twice — the engine event and the reconcile tick, or across a
 restart.
 
+Ordinary conversions and extractions stay active until the library write succeeds.
+The database stores the next import time and the failure count. A temporary
+exception retries after 5, 10, 20 and 40 seconds. The fifth failure records an
+error. After a restart a pending job needs no live engine to finish importing.
+A successful import and the job's completion flag are saved together.
+Cancel and remove requests return HTTP 409 while the library import is pending.
+The coordinator and cancellation handler recheck job state after engine calls.
+Once cancellation is saved, a late completion cannot schedule an import. Once an
+import is recorded, a late cancellation cannot overwrite it.
+
+The upgrade marks earlier completed jobs as imported when their version or all
+their external tracks still match the recorded paths. It leaves other completed
+jobs in history. A missing entry can mean the operator removed or renamed a
+version or track, so the upgrade never reimports historical files automatically.
+
+The client refreshes the engine job list after subscribing to its event stream.
+It checks individual jobs directly after one minute without an update.
+A delayed progress frame cannot replace a terminal snapshot.
+
 **Promotions run one at a time.** The per-job dedup above keeps one job from being
 promoted twice but says nothing about two *different* jobs, and an extraction picks
 its external indexes by reading the rows already on the source. Two completions
@@ -209,6 +228,13 @@ as with every sidecar subtitle. Clients reading the folder directly (SMB/NFS) do
 get it.
 
 ## Testing Expectations
+
+- Simulate a missed terminal event, a transient probe failure and a restart.
+  Verify a single version or set of tracks and a bounded retry count.
+- Race a cancellation with a late engine result in both orders. Verify the saved
+  state survives and the job can be dismissed after import or cancellation.
+- Upgrade a database containing completed jobs whose outputs were removed from
+  the library but kept on disk. Verify no file returns to the library.
 
 - `TrackExtractionTests` — the whole path against a real database and a recording
   engine: an episode's track landing beside it in the season folder with the job

@@ -162,6 +162,9 @@ public interface ITranscodeEngine
 
     JobSnapshot? GetSnapshot(string jobId);
 
+    /// <summary>Progress for the coordinator, refreshing stalled remote snapshots when necessary.</summary>
+    Task<JobSnapshot?> GetProgressAsync(string jobId, CancellationToken ct) => Task.FromResult(GetSnapshot(jobId));
+
     /// <summary>Reads authoritative state; null means the engine confirms that the job is absent.</summary>
     Task<JobSnapshot?> InspectAsync(string jobId, CancellationToken ct) => Task.FromResult(GetSnapshot(jobId));
 

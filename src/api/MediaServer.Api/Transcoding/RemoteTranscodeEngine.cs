@@ -24,16 +24,20 @@ public sealed class RemoteTranscodeEngine : ITranscodeEngine, IHostedService, ID
     private readonly HttpClient _http;
     private readonly MediaServerSettings _settings;
     private readonly ILogger<RemoteTranscodeEngine> _logger;
-    private readonly ConcurrentDictionary<string, JobSnapshot> _snapshots = new(StringComparer.OrdinalIgnoreCase);
+    private sealed record Observation(JobSnapshot? Snapshot, DateTimeOffset At);
+    private readonly ConcurrentDictionary<string, Observation> _snapshots = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly TimeSpan StaleAfter = TimeSpan.FromMinutes(1);
+    private readonly TimeProvider _clock;
 
     private CancellationTokenSource? _cts;
     private Task? _streamLoop;
 
-    public RemoteTranscodeEngine(HttpClient http, MediaServerSettings settings, ILogger<RemoteTranscodeEngine> logger)
+    public RemoteTranscodeEngine(HttpClient http, MediaServerSettings settings, ILogger<RemoteTranscodeEngine> logger, TimeProvider? clock = null)
     {
         _http = http;
         _settings = settings;
         _logger = logger;
+        _clock = clock ?? TimeProvider.System;
     }
 
     public event EventHandler<string>? JobStarted;
@@ -42,25 +46,27 @@ public sealed class RemoteTranscodeEngine : ITranscodeEngine, IHostedService, ID
 
     public async Task StartAsync(CancellationToken cancellationToken)
     {
-        // Seed the snapshot cache so list/progress calls work immediately after a restart while the event
-        // stream is still connecting.
+        await RefreshJobsAsync(cancellationToken);
+        _cts = new CancellationTokenSource();
+        _streamLoop = ConsumeEventsAsync(_cts.Token);
+        _logger.LogInformation("Remote transcode engine bound to {Url}.", _settings.TranscodeEngineUrl);
+    }
+
+    private async Task RefreshJobsAsync(CancellationToken cancellationToken)
+    {
         try
         {
             using var cts = ControlCts(cancellationToken);
             var snapshots = await _http.GetFromJsonAsync<List<JobSnapshot>>("/jobs", Json, cts.Token);
             foreach (var snapshot in snapshots ?? [])
             {
-                _snapshots[snapshot.JobId] = snapshot;
+                Observe(snapshot);
             }
         }
         catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
-            _logger.LogWarning(exception, "Could not seed transcode state from {Url}; will populate from the event stream.", _settings.TranscodeEngineUrl);
+            _logger.LogWarning(exception, "Could not refresh transcode state from {Url}.", _settings.TranscodeEngineUrl);
         }
-
-        _cts = new CancellationTokenSource();
-        _streamLoop = Task.Run(() => ConsumeEventsAsync(_cts.Token));
-        _logger.LogInformation("Remote transcode engine bound to {Url}.", _settings.TranscodeEngineUrl);
     }
 
     public async Task StopAsync(CancellationToken cancellationToken)
@@ -184,7 +190,44 @@ public sealed class RemoteTranscodeEngine : ITranscodeEngine, IHostedService, ID
             ?? throw new HttpRequestException("The engine returned an empty job snapshot.");
     }
 
-    public JobSnapshot? GetSnapshot(string jobId) => _snapshots.GetValueOrDefault(jobId);
+    public JobSnapshot? GetSnapshot(string jobId) => _snapshots.GetValueOrDefault(jobId)?.Snapshot;
+
+    private static bool Terminal(JobSnapshot? snapshot) => snapshot?.State is "Completed" or "Failed" or "Cancelled";
+
+    private void Observe(JobSnapshot snapshot)
+    {
+        var next = new Observation(snapshot, _clock.GetUtcNow());
+        // A list read or a buffered progress event can trail a more recent terminal frame.
+        _snapshots.AddOrUpdate(snapshot.JobId, next, (_, old) =>
+            Terminal(old.Snapshot) || (old.Snapshot?.State == "Running" && snapshot.State == "Queued")
+                ? old : next);
+    }
+
+    public async Task<JobSnapshot?> GetProgressAsync(string jobId, CancellationToken ct)
+    {
+        var now = _clock.GetUtcNow();
+        var old = _snapshots.GetOrAdd(jobId, new Observation(null, DateTimeOffset.MinValue));
+        if (Terminal(old.Snapshot) || now - old.At < StaleAfter) return old.Snapshot;
+
+        // Rate-limit misses and unavailable engines too. A concurrent SSE update wins over
+        // a slow inspection except when the latter confirms completion.
+        var checking = old with { At = now };
+        if (!_snapshots.TryUpdate(jobId, checking, old)) return GetSnapshot(jobId);
+        try
+        {
+            var fresh = await InspectAsync(jobId, ct);
+            if (fresh is not null && string.Equals(fresh.JobId, jobId, StringComparison.OrdinalIgnoreCase))
+            {
+                if (Terminal(fresh)) Observe(fresh);
+                else _snapshots.TryUpdate(jobId, new(fresh, _clock.GetUtcNow()), checking);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            _logger.LogWarning(ex, "Could not refresh stalled transcode job {JobId}.", jobId);
+        }
+        return GetSnapshot(jobId);
+    }
 
     public async Task<TranscodeTooling> GetToolingAsync(CancellationToken cancellationToken)
     {
@@ -209,7 +252,7 @@ public sealed class RemoteTranscodeEngine : ITranscodeEngine, IHostedService, ID
         }
     }
 
-    public IReadOnlyList<JobSnapshot> GetAllSnapshots() => _snapshots.Values.ToList();
+    public IReadOnlyList<JobSnapshot> GetAllSnapshots() => _snapshots.Values.Select(o => o.Snapshot).OfType<JobSnapshot>().ToList();
 
     private async Task PostAsync(string path, CancellationToken cancellationToken)
     {
@@ -236,12 +279,12 @@ public sealed class RemoteTranscodeEngine : ITranscodeEngine, IHostedService, ID
     }
 
     private void SeedInitial(JobDescriptor descriptor) =>
-        _snapshots.TryAdd(descriptor.JobId, new JobSnapshot(
+        _snapshots.TryAdd(descriptor.JobId, new Observation(new JobSnapshot(
             descriptor.JobId,
             // An extraction has no single output to be named after, so — like the engine's own snapshot — it
             // is named for what it reads.
             System.IO.Path.GetFileName(descriptor.OutputPath ?? descriptor.InputPath),
-            "Queued", Complete: false, 0, 0, 0, 0, EtaSeconds: null));
+            "Queued", Complete: false, 0, 0, 0, 0, EtaSeconds: null), _clock.GetUtcNow()));
 
     // Links the caller's token with a per-request deadline for control (non-streaming) calls.
     private static CancellationTokenSource ControlCts(CancellationToken cancellationToken)
@@ -260,6 +303,8 @@ public sealed class RemoteTranscodeEngine : ITranscodeEngine, IHostedService, ID
                 using var response = await _http.GetAsync("/events", HttpCompletionOption.ResponseHeadersRead, cancellationToken);
                 response.EnsureSuccessStatusCode();
 
+                // Subscribe first. The stream buffers changes while we recover any missed final events.
+                await RefreshJobsAsync(cancellationToken);
                 await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
                 using var reader = new StreamReader(stream);
 
@@ -283,7 +328,7 @@ public sealed class RemoteTranscodeEngine : ITranscodeEngine, IHostedService, ID
                     }
                 }
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
                 return;
             }
@@ -323,7 +368,7 @@ public sealed class RemoteTranscodeEngine : ITranscodeEngine, IHostedService, ID
 
         if (evt.Snapshot is not null)
         {
-            _snapshots[evt.JobId] = evt.Snapshot;
+            Observe(evt.Snapshot);
         }
 
         switch (evt.Type)

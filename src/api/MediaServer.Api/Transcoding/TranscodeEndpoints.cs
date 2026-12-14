@@ -140,7 +140,10 @@ public static class TranscodeEndpoints
         });
 
         group.MapPost("/{id:guid}/cancel", async (Guid id, TranscodeService service, CancellationToken cancellationToken) =>
-            await service.CancelAsync(id, cancellationToken) ? Results.NoContent() : Results.NotFound());
+        {
+            try { return await service.CancelAsync(id, cancellationToken) ? Results.NoContent() : Results.NotFound(); }
+            catch (Library.LibraryFileBusyException exception) { return Results.Problem(exception.Message, statusCode: 409); }
+        });
 
         group.MapDelete("/{id:guid}", async (Guid id, bool? deleteOutput, TranscodeService service, CancellationToken cancellationToken) =>
         {

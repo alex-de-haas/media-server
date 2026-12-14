@@ -1,56 +1,58 @@
-using System.Collections.Concurrent;
+using System.Threading.Channels;
 using MediaServer.Api.Data;
+using MediaServer.Api.Library;
 using Microsoft.EntityFrameworkCore;
 
 namespace MediaServer.Api.Transcoding;
 
-/// <summary>
-/// Bridges the (database-unaware) transcode engine to persistence: reconciles live job snapshots onto the
-/// persisted <see cref="TranscodeJob"/> rows on a timer, translates the engine's start/complete/fail events
-/// into state transitions, and — on completion — imports the output as a new movie version
-/// (<see cref="TranscodeOutputImporter"/>).
-/// </summary>
+/// <summary>Persists engine transitions and promotes completed outputs into the library.</summary>
 public sealed class TranscodeCoordinator(
     ITranscodeEngine engine,
     IServiceScopeFactory scopeFactory,
-    ILogger<TranscodeCoordinator> logger)
+    ILogger<TranscodeCoordinator> logger,
+    TimeProvider? clock = null)
     : BackgroundService
 {
     private static readonly TimeSpan ProgressInterval = TimeSpan.FromMilliseconds(1500);
+    private const int MaxAttempts = 5;
+    private readonly TimeProvider _clock = clock ?? TimeProvider.System;
 
-    // Jobs whose completion side-effect (output import) has been applied in this process, so the engine
-    // event and the reconcile tick never import twice. The importer is also idempotent DB-side.
-    private readonly ConcurrentDictionary<Guid, byte> _imported = new();
-
-    // Promotions run one at a time. That dictionary keeps a single job from being promoted twice, but says
-    // nothing about two *different* jobs — and an extraction picks its external stream indexes by reading
-    // the rows already on the source. Two completions racing on the same source would both read the same
-    // rows, both allocate the same index, and leave two external tracks a client cannot tell apart. There is
-    // no unique constraint on (MediaSourceId, Index) to catch it, so the allocation is serialized instead.
-    //
-    // Global rather than keyed on the source: a promotion is a probe and a handful of inserts, it happens
-    // only when a job finishes, and a lock per source would need its own lifetime management to earn a
-    // concurrency nobody is waiting on.
-    private readonly SemaphoreSlim _promotionGate = new(1, 1);
+    // Events wake the same single reader as the periodic tick. Coalescing is safe because
+    // the engine cache holds the latest snapshot. One reader also serializes allocation
+    // of external stream indexes when two extractions target the same source.
+    private readonly Channel<bool> _wake = Channel.CreateBounded<bool>(1);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         engine.JobStarted += OnJobEvent;
         engine.JobCompleted += OnJobEvent;
         engine.JobFailed += OnJobEvent;
-
         try
         {
             using var timer = new PeriodicTimer(ProgressInterval);
-            while (await timer.WaitForNextTickAsync(stoppingToken))
+            var tick = timer.WaitForNextTickAsync(stoppingToken).AsTask();
+            var signal = _wake.Reader.ReadAsync(stoppingToken).AsTask();
+            while (!stoppingToken.IsCancellationRequested)
             {
-                await ReconcileAsync(stoppingToken);
+                await Task.WhenAny(tick, signal);
+                if (tick.IsCompleted)
+                {
+                    if (!await tick) break;
+                    tick = timer.WaitForNextTickAsync(stoppingToken).AsTask();
+                }
+                if (signal.IsCompleted)
+                {
+                    await signal;
+                    signal = _wake.Reader.ReadAsync(stoppingToken).AsTask();
+                }
+                try { await ReconcileAsync(stoppingToken); }
+                catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
+                {
+                    logger.LogError(ex, "Transcode reconciliation failed. Retrying on the next tick.");
+                }
             }
         }
-        catch (OperationCanceledException)
-        {
-            // Normal shutdown.
-        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { }
         finally
         {
             engine.JobStarted -= OnJobEvent;
@@ -59,172 +61,130 @@ public sealed class TranscodeCoordinator(
         }
     }
 
-    private void OnJobEvent(object? sender, string engineJobId) => RunSafely(() => ApplyAsync(engineJobId));
+    private void OnJobEvent(object? sender, string engineJobId) => _wake.Writer.TryWrite(true);
 
-    /// <summary>Reconciles every non-terminal job from its current engine snapshot.</summary>
-    private async Task ReconcileAsync(CancellationToken cancellationToken)
+    internal async Task ReconcileAsync(CancellationToken ct)
     {
         using var scope = scopeFactory.CreateScope();
         var database = scope.ServiceProvider.GetRequiredService<MediaServerDbContext>();
-
+        var now = _clock.GetUtcNow();
         var active = await database.TranscodeJobs
-            .Where(job => job.State == TranscodeJobState.Queued || job.State == TranscodeJobState.Running ||
-                (job.Kind == TranscodeJobKind.Join || job.Kind == TranscodeJobKind.Bluray || job.OutputMountLabel != null) && job.State == TranscodeJobState.Completed && !job.OutputImported)
-            .ToListAsync(cancellationToken);
+            .Where(job => ((job.State == TranscodeJobState.Queued || job.State == TranscodeJobState.Running) &&
+                (job.ImportDueAt == null || job.ImportDueAt <= now)) ||
+                (job.Kind == TranscodeJobKind.Join || job.Kind == TranscodeJobKind.Bluray || job.OutputMountLabel != null) &&
+                job.State == TranscodeJobState.Completed && !job.OutputImported)
+            .ToListAsync(ct);
 
-        var completed = new List<TranscodeJob>();
+        var pending = new List<Guid>();
+        var updates = new List<(TranscodeJob Job, JobSnapshot Snapshot)>();
         foreach (var job in active)
         {
             if (job.OutputMountLabel is not null)
             {
                 await scope.ServiceProvider.GetRequiredService<TranscodeService>().ReconcileExportAsync(job,
-                    scope.ServiceProvider.GetRequiredService<TranscodeOutputImporter>(), cancellationToken);
+                    scope.ServiceProvider.GetRequiredService<TranscodeOutputImporter>(), ct);
                 continue;
             }
-            if ((job.Kind == TranscodeJobKind.Join || job.Kind == TranscodeJobKind.Bluray))
+            if (job.Kind is TranscodeJobKind.Join or TranscodeJobKind.Bluray)
             {
-                await scope.ServiceProvider.GetRequiredService<VideoPartJoinService>().ReconcileAsync(job, cancellationToken);
+                await scope.ServiceProvider.GetRequiredService<VideoPartJoinService>().ReconcileAsync(job, ct);
                 continue;
             }
-            var before = job.State;
-            Apply(job, engine.GetSnapshot(job.EngineJobId));
-            if (job.State is TranscodeJobState.Completed && (before is not TranscodeJobState.Completed || job.OutputMountLabel is not null && !job.OutputImported))
-            {
-                completed.Add(job);
-            }
+            if (job.ImportDueAt is not null) pending.Add(job.Id);
+            else if (await engine.GetProgressAsync(job.EngineJobId, ct) is { } snapshot)
+                updates.Add((job, snapshot));
         }
 
-        // EF writes only the rows that actually changed.
-        await database.SaveChangesAsync(cancellationToken);
-
-        foreach (var job in completed)
+        if (updates.Count > 0)
         {
-            await PromoteAsync(scope, database, job, cancellationToken);
+            // Read the engine outside the gate. Cancellation and removal may have committed
+            // meanwhile, so check the database again before applying any buffered results.
+            using var mutation = await LibraryFileMutation.EnterAsync(ct);
+            var activeIds = await database.TranscodeJobs
+                .Where(j => (j.State == TranscodeJobState.Queued || j.State == TranscodeJobState.Running)
+                    && j.ImportDueAt == null)
+                .Select(j => j.Id).ToHashSetAsync(ct);
+            foreach (var (job, snapshot) in updates)
+            {
+                if (!activeIds.Contains(job.Id)) continue;
+                Apply(job, snapshot);
+                if (job.ImportDueAt is not null) pending.Add(job.Id);
+            }
+            await database.SaveChangesAsync(ct);
         }
+
+        // A crash from here on needs only the local job and files, even if the engine evicts its snapshot.
+        foreach (var id in pending) await PromoteAsync(id, ct);
     }
 
-    /// <summary>Reconciles a single job (used by the engine's start/complete/fail events).</summary>
-    private async Task ApplyAsync(string engineJobId)
+    private async Task PromoteAsync(Guid id, CancellationToken ct)
     {
+        using var mutation = await LibraryFileMutation.EnterAsync(ct);
         using var scope = scopeFactory.CreateScope();
         var database = scope.ServiceProvider.GetRequiredService<MediaServerDbContext>();
+        var job = await database.TranscodeJobs.SingleOrDefaultAsync(j => j.Id == id, ct);
+        if (job is not { State: TranscodeJobState.Running, OutputImported: false, ImportDueAt: { } due } ||
+            due > _clock.GetUtcNow()) return;
 
-        var job = await database.TranscodeJobs.FirstOrDefaultAsync(candidate => candidate.EngineJobId == engineJobId);
-        if (job is null)
-        {
-            return;
-        }
-
-        // Joins reconcile on the timer under the same mutation gate as submit/cancel/delete.
-        if ((job.Kind == TranscodeJobKind.Join || job.Kind == TranscodeJobKind.Bluray) || job.OutputMountLabel is not null) return;
-        var before = job.State;
-        Apply(job, engine.GetSnapshot(engineJobId));
-        await database.SaveChangesAsync();
-
-        if (job.State is TranscodeJobState.Completed && (before is not TranscodeJobState.Completed || job.OutputMountLabel is not null && !job.OutputImported))
-        {
-            await PromoteAsync(scope, database, job, CancellationToken.None);
-        }
-    }
-
-    /// <summary>
-    /// Applies a completed job's side effect, exactly once per job. What that is depends on the kind: a
-    /// conversion's single output becomes a new movie version, while an extraction's files become external
-    /// streams of the source it read. Both finish into the library; neither is the other's special case.
-    /// </summary>
-    private async Task PromoteAsync(IServiceScope scope, MediaServerDbContext database, TranscodeJob job, CancellationToken cancellationToken)
-    {
-        if (!_imported.TryAdd(job.Id, 0))
-        {
-            return;
-        }
-
-        await _promotionGate.WaitAsync(cancellationToken);
         try
         {
-            var promoted = job.Kind == TranscodeJobKind.Extract
-                ? await scope.ServiceProvider.GetRequiredService<ExtractOutputImporter>().ImportAsync(job, cancellationToken)
-                : await scope.ServiceProvider.GetRequiredService<TranscodeOutputImporter>().ImportAsync(job, cancellationToken);
+            var imported = job.Kind == TranscodeJobKind.Extract
+                ? await scope.ServiceProvider.GetRequiredService<ExtractOutputImporter>().ImportAsync(job, ct, deferSave: true)
+                : await scope.ServiceProvider.GetRequiredService<TranscodeOutputImporter>().ImportAsync(job, ct, deferSave: true);
 
-            if (promoted)
+            job.OutputImported = imported;
+            job.State = imported ? TranscodeJobState.Completed : TranscodeJobState.Failed;
+            job.ImportDueAt = null;
+            job.CompletedAt = _clock.GetUtcNow();
+            if (!imported) job.Error ??= "Transcode completed but the output file was missing.";
+            // A single EF transaction records both the library rows (including partial extractions)
+            // and their final disposition. No write transaction is held while probing files.
+            await database.SaveChangesAsync(ct);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            // Discard any partially staged streams before writing the retry, and check for a
+            // successful commit whose acknowledgment failed.
+            database.ChangeTracker.Clear();
+            var retry = await database.TranscodeJobs.SingleOrDefaultAsync(j => j.Id == id, ct);
+            if (retry is not { State: TranscodeJobState.Running, OutputImported: false, ImportDueAt: not null }) return;
+            retry.ImportFailures++;
+            if (retry.ImportFailures >= MaxAttempts)
             {
-                logger.LogInformation(
-                    "Transcode job {JobId} completed → {Output}.", job.EngineJobId, job.OutputPath ?? job.InputPath);
+                retry.State = TranscodeJobState.Failed;
+                retry.CompletedAt = _clock.GetUtcNow();
+                retry.ImportDueAt = null;
+                retry.Error = $"Could not import the transcode output after {MaxAttempts} attempts.";
             }
             else
             {
-                // The engine reported completion but something it should have produced is gone — surface it
-                // as a failure. An importer that knows more (which files were missing) has already said so.
-                job.State = TranscodeJobState.Failed;
-                job.Error ??= "Transcode completed but the output file was missing.";
-                await database.SaveChangesAsync(cancellationToken);
+                retry.ImportDueAt = _clock.GetUtcNow().AddSeconds(5 << (retry.ImportFailures - 1));
             }
-        }
-        catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
-        {
-            // Allow a retry on the next reconcile tick. (A genuine shutdown cancellation propagates.)
-            _imported.TryRemove(job.Id, out _);
-            logger.LogError(exception, "Failed to import transcode output for job {JobId}.", job.Id);
-        }
-        finally
-        {
-            _promotionGate.Release();
+            logger.LogError(exception, "Import attempt {Attempt} failed for transcode job {JobId}.", retry.ImportFailures, id);
+            await database.SaveChangesAsync(ct);
         }
     }
 
-    public override void Dispose()
+    private void Apply(TranscodeJob job, JobSnapshot snapshot)
     {
-        _promotionGate.Dispose();
-        base.Dispose();
-        GC.SuppressFinalize(this);
-    }
-
-    private static void Apply(TranscodeJob job, JobSnapshot? snapshot)
-    {
-        if (snapshot is null)
-        {
-            return;
-        }
-
-        if (MapState(snapshot.State) is { } state && job.State != state)
-        {
-            job.State = state;
-            if (state is TranscodeJobState.Completed or TranscodeJobState.Failed or TranscodeJobState.Cancelled)
-            {
-                job.CompletedAt ??= DateTimeOffset.UtcNow;
-            }
-
-            if (state is TranscodeJobState.Failed)
-            {
-                job.Error ??= snapshot.Error ?? "The transcode job failed.";
-            }
-        }
-
         job.PercentComplete = snapshot.Complete ? 100 : snapshot.PercentComplete;
-    }
-
-    private static TranscodeJobState? MapState(string engineState) => engineState switch
-    {
-        "Queued" => TranscodeJobState.Queued,
-        "Running" => TranscodeJobState.Running,
-        "Completed" => TranscodeJobState.Completed,
-        "Failed" => TranscodeJobState.Failed,
-        "Cancelled" => TranscodeJobState.Cancelled,
-        _ => null,
-    };
-
-    private void RunSafely(Func<Task> work)
-    {
-        _ = Task.Run(async () =>
+        switch (snapshot.State)
         {
-            try
-            {
-                await work();
-            }
-            catch (Exception exception)
-            {
-                logger.LogError(exception, "Transcode coordinator event handler failed.");
-            }
-        });
+            case "Running":
+                job.State = TranscodeJobState.Running;
+                break;
+            case "Completed":
+                // Keep the reservation and the public active state until promotion commits.
+                job.State = TranscodeJobState.Running;
+                job.ImportDueAt = _clock.GetUtcNow();
+                break;
+            case "Cancelled":
+            case "Failed":
+                job.State = snapshot.State == "Failed" ? TranscodeJobState.Failed : TranscodeJobState.Cancelled;
+                job.CompletedAt ??= _clock.GetUtcNow();
+                if (job.State == TranscodeJobState.Failed)
+                    job.Error ??= snapshot.Error ?? "The transcode job failed.";
+                break;
+        }
     }
 }
