@@ -20,7 +20,7 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { ErrorState } from "@/components/states";
 import { TrackTitleControl } from "@/components/track-title-control";
-import { MovieReleaseSearch } from "@/components/movie-release-search";
+import { MovieReleaseSearch } from "@/components/release-search";
 
 /** What the caller already knows about the title — enough to render the dialog before the fetch lands. */
 export interface TitlePreviewTarget {

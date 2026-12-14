@@ -39,8 +39,18 @@ it("allows movie title search with no provider ID or year", async () => {
   expect(vi.mocked(apiJson).mock.calls[0][0]).toBe("/api/proxy/api/discovery/releases?title=Arrival");
 });
 
+it("searches indexers using the free-text query", async () => {
+  const signal = new AbortController().signal;
+  await mediaServer.searchTorrents("Сериал S01 & bonus", signal);
+  const [path, init] = vi.mocked(apiJson).mock.calls[0];
+  const url = new URL(path, "https://media.test");
+  expect(url.pathname).toBe("/api/proxy/api/discovery/releases/search");
+  expect(Object.fromEntries(url.searchParams)).toEqual({ q: "Сериал S01 & bonus" });
+  expect(init?.signal).toBe(signal);
+});
+
 it("submits only the opaque release ID and chosen destination to intake", async () => {
-  await mediaServer.grabMovieRelease("result-id", "movie-catalog");
+  await mediaServer.grabRelease("result-id", "movie-catalog");
   expect(apiFetch).toHaveBeenCalledWith("/api/proxy/api/discovery/releases/result-id/grab", {
     method: "POST",
     headers: { "content-type": "application/json" },

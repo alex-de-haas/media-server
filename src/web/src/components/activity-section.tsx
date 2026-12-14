@@ -36,6 +36,7 @@ import { IngestStepper, type StepActivity } from "@/components/ingest-stepper";
 import { IngestReviewDialog } from "@/components/ingest-review-dialog";
 import { IngestPinDialog } from "@/components/ingest-pin-dialog";
 import { AddTorrentDialog } from "@/components/add-torrent-dialog";
+import { TorrentSearch } from "@/components/release-search";
 import { TranscodeJobRow, isTranscodeActive } from "@/components/transcode";
 
 // Download states where the torrent is no longer actively transferring (content is on disk).
@@ -210,6 +211,7 @@ export function ActivitySection() {
             <ThroughputBadge downloads={downloads.data ?? []} vpnDown={vpnDown} />
             <VpnBadge status={vpn.data ?? null} canSwitch={role === "admin"} />
             <DhtBadge status={dht.data ?? null} />
+            <TorrentSearch />
             <AddTorrentDialog />
           </div>
         </CardAction>

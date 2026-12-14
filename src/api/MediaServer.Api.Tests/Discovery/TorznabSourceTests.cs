@@ -171,6 +171,24 @@ public sealed class TorznabSourceTests
         Assert.Equal(expected, MovieIdentity.ImdbDigits(id));
 
     [Fact]
+    public async Task Free_text_search_sends_the_query_without_movie_filters()
+    {
+        var (source, handler) = Source(Endpoint, Xml(Caps), Xml(Match));
+        const string text = "Сериал S01E02 & friends+extras";
+
+        Assert.Single(await source.SearchAsync(text, null, null, null, default, textOnly: true));
+
+        Assert.Equal(2, handler.Requests.Count);
+        Assert.Equal("caps", Param(handler.Requests[0], "t"));
+        var query = handler.Requests[1];
+        Assert.Equal("search", Param(query, "t"));
+        Assert.Equal(text, Param(query, "q"));
+        Assert.Equal("50", Param(query, "limit"));
+        Assert.Null(Param(query, "cat"));
+        Assert.Null(Param(query, "year"));
+    }
+
+    [Fact]
     public async Task Generic_text_only_indexer_uses_its_explicit_endpoint_and_title_with_year()
     {
         var (source, handler) = Source("https://indexer.example/api.php",

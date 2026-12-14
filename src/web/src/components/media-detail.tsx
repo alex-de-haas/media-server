@@ -27,7 +27,7 @@ import { useTrackedTitle } from "@/components/track-title-control";
 import { MoveToCatalogDialog } from "@/components/move-to-catalog-dialog";
 import { ApiError } from "@/lib/api";
 import { MovieWatchHistory } from "@/components/movie-watch-history";
-import { MovieReleaseSearch } from "@/components/movie-release-search";
+import { MovieReleaseSearch } from "@/components/release-search";
 import { RelatedMovies } from "@/components/related-movies";
 import { ReminderDialog } from "@/components/reminder-dialog";
 import { WatchTimeDialog } from "@/components/watch-time-dialog";

@@ -53,7 +53,7 @@ public sealed class JackettClient(HttpClient http)
     }
 
     internal async Task<SourceSearchResult> SearchAsync(JackettConnection connection, string title,
-        int? year, int? tmdbId, string? imdbId, CancellationToken ct)
+        int? year, int? tmdbId, string? imdbId, CancellationToken ct, bool textOnly = false)
     {
         if (!connection.All && connection.SelectedIds.Count == 0) return new(false, [], []);
         var indexers = await ReadIndexersAsync(connection.BaseUrl, connection.ApiKey, ct);
@@ -78,9 +78,7 @@ public sealed class JackettClient(HttpClient http)
                     var feed = Feed(connection.BaseUrl, entry.Tracker.Id, connection.ApiKey);
                     try
                     {
-                        var releases = entry.Capabilities is { } caps
-                            ? await feed.SearchAsync(caps, title, year, tmdbId, imdbId, token)
-                            : await feed.SearchAsync(title, year, tmdbId, imdbId, token);
+                        var releases = await feed.SearchAsync(title, year, tmdbId, imdbId, token, entry.Capabilities, textOnly);
                         var origin = new ReleaseOrigin(connection.Revision, entry.Tracker.Id);
                         results[index] = releases.Select(r => r with { Origin = origin, Source = entry.Tracker.Name }).ToArray();
                     }
