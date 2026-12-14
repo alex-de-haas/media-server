@@ -66,17 +66,15 @@ public sealed class TorrentRecoveryTests
         finally { await engine.StopAsync(default); }
     }
 
-    [Fact]
-    public async Task Timer_and_recovered_completion_wait_for_files_and_enqueue_ingest_once()
+    private static async Task<Guid> SeedDownloadAsync(JellyfinDatabase database, string hash)
     {
-        using var database = new JellyfinDatabase();
         var catalog = Guid.NewGuid();
         var download = Guid.NewGuid();
         var item = Guid.NewGuid();
         database.Context.Catalogs.Add(new Catalog { Id = catalog, Name = "Movies", Root = Path.GetTempPath() });
         database.Context.Downloads.Add(new Download
         {
-            Id = download, CatalogId = catalog, InfoHash = "movie", SavePath = Path.GetTempPath(),
+            Id = download, CatalogId = catalog, InfoHash = hash, SavePath = Path.GetTempPath(),
             State = DownloadState.Downloading, AddedAt = Added
         });
         database.Context.IngestItems.Add(new IngestItem
@@ -85,6 +83,14 @@ public sealed class TorrentRecoveryTests
             Status = IngestStatus.Pending, CreatedAt = Added, UpdatedAt = Added
         });
         await database.Context.SaveChangesAsync();
+        return item;
+    }
+
+    [Fact]
+    public async Task Timer_and_recovered_completion_wait_for_files_and_enqueue_ingest_once()
+    {
+        using var database = new JellyfinDatabase();
+        var item = await SeedDownloadAsync(database, "movie");
         var queue = new PipelineQueue();
         using var services = new ServiceCollection().AddScoped(_ => database.Create())
             .AddScoped<DownloadFileService>().AddSingleton<IPipelineQueue>(queue).BuildServiceProvider();
@@ -112,6 +118,41 @@ public sealed class TorrentRecoveryTests
             Assert.Equal(Guid.Empty, messages.Current);
         }
         finally { await engine.StopAsync(default); }
+    }
+
+    [Fact]
+    public async Task Delayed_completion_cannot_finish_a_replacement_with_the_same_hash_and_known_files()
+    {
+        using var database = new JellyfinDatabase();
+        var queue = new PipelineQueue();
+        using var services = new ServiceCollection().AddScoped(_ => database.Create())
+            .AddScoped<DownloadFileService>().AddSingleton<IPipelineQueue>(queue).BuildServiceProvider();
+        using var engine = Create(new Responses(_ => [Snapshot("new", 100)], _ => Done));
+        using var coordinator = new TorrentCoordinator(engine, services.GetRequiredService<IServiceScopeFactory>(),
+            new NullRealtimeNotifier(), NullLogger<TorrentCoordinator>.Instance);
+        var completed = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        engine.DownloadCompleted += (_, hash) => completed.TrySetResult(hash);
+        await engine.StartAsync(default);
+        string oldHash;
+        try { oldHash = await completed.Task.WaitAsync(TimeSpan.FromSeconds(5)); }
+        finally { await engine.StopAsync(default); }
+
+        // The event is already queued. Its handler starts after the same hash has been re-added.
+        await engine.RemoveAsync(oldHash, false, default);
+        await SeedDownloadAsync(database, oldHash);
+        await engine.AddAsync(new TorrentSource.Magnet("magnet:?xt=urn:btih:0123456789012345678901234567890123456789"),
+            Path.Combine(Path.GetTempPath(), ".incoming", "replacement"), true, default);
+        Assert.False(engine.GetSnapshot(oldHash)!.Complete);
+        Assert.Single(engine.GetFiles(oldHash));
+        await coordinator.HandleCompletedAsync(oldHash);
+        var replacement = await database.Context.Downloads.AsNoTracking().SingleAsync();
+        Assert.Equal(DownloadState.Downloading, replacement.State);
+        Assert.Null(replacement.CompletedAt);
+        Assert.Empty(database.Context.SourceFiles);
+        queue.Enqueue(Guid.Empty);
+        await using var messages = queue.DequeueAllAsync(default).GetAsyncEnumerator();
+        Assert.True(await messages.MoveNextAsync());
+        Assert.Equal(Guid.Empty, messages.Current);
     }
 
     [Fact]

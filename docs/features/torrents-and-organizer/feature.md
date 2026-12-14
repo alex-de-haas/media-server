@@ -71,7 +71,9 @@ to discard stale progress. A late frame cannot rewind a completed download.
 The client retrieves the registered file paths before reporting a recovered
 completion and retries a failed file lookup on subsequent complete progress.
 The timer and the event handler check the saved state under the same download
-lock so the transition queues ingest once.
+lock so the transition queues ingest once. They verify that the current
+registration is still complete when reading its files. A delayed notification
+cannot complete a new download that reuses the same hash.
 
 Engine capabilities (driven through `ITorrentEngine`):
 
@@ -548,6 +550,8 @@ Backend tests should use xUnit. Required coverage:
   request or the retry delay and verify that no new subscription opens.
 - Complete one download and remove another during a disconnect. Replay old
   progress, repeat completion and verify paths, removal and a single ingest.
+  Deliver a delayed completion after deleting and re-adding a torrent with
+  the same hash. Its new files must stay out of ingest until it completes.
   Race a slow list against adds and deletes and reject malformed lists.
 - `RemoteTorrentEngine` against a stubbed engine: `/vpn/profiles` parses, a bare
   `404` from an older engine reads as `null`, `PUT /vpn/profile` sends `{ id }` and

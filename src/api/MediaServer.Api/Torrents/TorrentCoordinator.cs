@@ -243,18 +243,20 @@ public sealed class TorrentCoordinator(
             return;
         }
 
-        // The timer can see a recovered snapshot before /files returns, or race the event
-        // handler. Check the persisted state under the gate before advancing ingest once.
+        // A timer tick or event may refer to a removed registration. Recheck under the
+        // download gate and use files only while the same complete snapshot is current.
+        // If a fresh frame raced this read, the next progress tick retries it.
         if (download.State is DownloadState.Completed or DownloadState.Seeding or DownloadState.StoppedSeeding) return;
+        if (engine.GetSnapshot(infoHash) is not { Complete: true } completed) return;
         var files = engine.GetFiles(infoHash);
-        if (files.Count == 0) return;
+        if (files.Count == 0 || engine.GetSnapshot(infoHash) != completed) return;
         await fileService.UpsertSourceFilesAsync(download.Id, files, CancellationToken.None);
         if (await BlockSeriesDiscAsync(database, download, files)) return;
 
         // Organize owns the acknowledged stop/remove barrier before moving files.
         download.State = download.KeepSeeding ? DownloadState.Seeding : DownloadState.Completed;
         download.CompletedAt = DateTimeOffset.UtcNow;
-        download.RetainedBytes = engine.GetSnapshot(infoHash)?.SizeBytes ?? files.Sum(x => x.Length);
+        download.RetainedBytes = completed.SizeBytes;
         await database.SaveChangesAsync();
 
         await notifier.DownloadStateChangedAsync(new DownloadStateChanged(download.Id, download.State.ToString(), download.Name));
