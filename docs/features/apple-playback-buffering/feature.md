@@ -1,6 +1,6 @@
 ---
 created: 2026-09-22
-updated: 2026-10-02
+updated: 2026-12-14
 summary: Apple client playback caching in memory or on disk, or native AVPlayer buffering when the cache is off.
 ---
 
@@ -39,8 +39,8 @@ tracking rather than parsing a time-to-sample map. It starts delivering as data
 arrives; it does not wait for the full cache to fill. Read-ahead grows independently
 of the existing AVPlayer delivery throttle.
 
-Fills fetch at most 32 MiB. Disk reads deliver at most 1 MiB per request per queue
-turn, yielding between turns to service cancellation and other callbacks. At most
+Fills fetch at most 32 MiB. Memory and disk cache hits deliver at most 64 KiB per request
+per turn. Continuations wait 1 ms to give cancellation and other callbacks time to run. At most
 three separate requests are active, each bounded to 8 MiB. All disk I/O runs on
 the serial loader queue, off the main actor. There is no movie-sized `Data` or
 memory mapping; disk capacity is independent of the player's own memory use.
@@ -66,7 +66,7 @@ fetches. Discarded RAM chunks release their payloads immediately.
 
 Client version **0.15.0** includes this experiment. Enable playback diagnostics to
 compare the three cache settings on the same film. The common compact column is
-present in every mode: player buffer estimates, stalls/recoveries/errors, dropped
+present in every mode. It shows loading mode or player buffer estimates, stalls/recoveries/errors, dropped
 frames, startup time, resident RAM, network GET count/frequency, aggregate bytes
 per GET, received bytes and recent/peak throughput. Native access logs supply
 network data without a cache; the loader supplies it in memory/disk mode. The
@@ -84,9 +84,12 @@ The cache-only second column shows:
 - Cache snapshots at the last stall, recovery and minimum player-buffer estimate,
   including cache mode/ahead bytes, failures, pending/cached counts and throttle.
 
-The common column retains the last stall/recovery position and player-buffer
-estimate. The buffer chart merges touching/overlapping loaded ranges, displays
-its scale and does not equate a zero estimate with a visible freeze. The overlay
+The common column retains the last stall and recovery positions. In progressive
+mode the buffer chart merges touching or overlapping loaded ranges. Local MP4
+remux with an ETag, known length and range support can use on-demand loading.
+In this mode AVPlayer may report the whole remaining film as loaded. The
+overlay omits that estimate and its minimum and charts the actual window
+ahead in MiB. Neither chart alone establishes a visible freeze. The overlay
 uses two 600-point columns, 18-point rows and a 36-point chart to keep the maximum
 layout compact; cache-specific rows disappear on the native path.
 
@@ -109,7 +112,7 @@ themselves. Their causes and any relationship remain unconfirmed.
 
 At the owner's direction, root-cause investigation and subsequent fixes are tracked
 separately in the [playback stalls and audio loss investigation](../apple-playback-stall-investigation/plan.md),
-which is On Hold. The cache implementation and diagnostics remain available.
+which resumed on 2026-12-14. The cache implementation and diagnostics remain available.
 
 ## Testing Expectations
 

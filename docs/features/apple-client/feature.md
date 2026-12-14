@@ -1,6 +1,6 @@
 ---
 created: 2026-08-10
-updated: 2026-12-09
+updated: 2026-12-14
 summary: The first-party Apple client that pairs a television with a server, browses the library and plays it through server-side repackaging.
 ---
 
@@ -238,10 +238,10 @@ with an 8 MiB tail; disabling caching preserves direct AVPlayer loading.
 The [disk cache](../apple-playback-buffering/feature.md) estimates five minutes ahead and one minute
 behind from resource length and duration, within a 6 GiB limit and available space. Until duration
 is known, its target is 128 MiB. Disk errors fall back to the earlier 128 MiB RAM window with an
-8 MiB tail. Fills request at most 32 MiB, and delivery reads at most 1 MiB at a time. Bounded rather
-than open-ended because a connection nobody reads is one the server aborts.
+8 MiB tail. Fills use bounded requests of up to 32 MiB to avoid leaving an idle
+connection open. A cached read delivers at most 64 KiB per turn.
 
-**The window keeps every reader it has seen, placed by a ledger rather than by what is pending.**
+**The window follows recent readers and live request offsets.**
 AVFoundation reads a film with more than one reader: one at the play head, one a few seconds
 ahead of it taking sixty-four kilobytes of audio frames at a time, and a speculative one tens of
 megabytes ahead in bigger pieces or open-ended. The third television run measured what following
@@ -253,31 +253,30 @@ telling the readers apart by the size of their reads does: on one film the play 
 pieces of half a megabyte to one, on the next in pieces of two to four, and on the second film
 the rule took the play head for the speculative reader and the window followed the audio again.
 
-So every bounded request, whatever its size, is entered in a `ReaderLedger`, which tells readers
-apart by continuity: a read beginning within a little of where a known reader stopped is that
-reader continuing, anything else is a new one. A reader is a probe until it has read three
-times, because AVFoundation looks at the end of the file once when playback starts and at the
-exact middle twice, at the start and after every re-seat, and the window never goes to a probe.
-A reader not heard from for five seconds is forgotten. The window is trimmed behind the *lowest*
-reader it can still serve — at or above a tail below its start — probe or not, and whether or not
-that reader is pending at the moment, minus a tail: the play head at the start of a film has read
-once, and its bytes are the last to throw away. One farther below the start is a probe of a place
-passed, or about to restart the window itself.
+Every bounded request enters the `ReaderLedger`. It matches each new offset
+to the nearest expected continuation within a tolerance and forgets readers
+after five seconds of inactivity. The first two reads count as a probe. This
+threshold comes from earlier midpoint reads, but a probe can make three or
+more reads on tvOS 27. The third read makes a reader eligible to move the
+window. The loader also checks which requests are active before moving it.
+For trimming, even a reader between calls or on its first read can protect
+the lowest offset still in reach, along with a trailing margin.
 
-A settled reader somewhere the window does not hold and the fill will not reach is a seek, or a
-window that ran ahead of it, and the window restarts a tail *before* it with only that reader
-kept — unless a reader below it is *still reading* from the window, settled or not: one heard from
-within two seconds, or with a read outstanding. A stray far above one the window serves is the
-speculative reader or the probe, and its reads are fetched separately instead; the fifth run
-counted the window sent to the middle of a sixty-gigabyte file on a spinning disk at every re-seat
-under the rule before this one. After a forward seek the reader left behind falls quiet and the
-reader at the new place has nothing served below it; a backward seek has nothing below it at all
-and restarts at once. Before rather than at, and a reader within a tail behind the start
-carried by separate fetches rather than restarted for, because the fourth run showed how a seek
-settles: by steps of a megabyte or two backwards, on the keyframe before its target, and a window
-discarded at every step. With no reader in the ledger the lowest continuing request inside the
-window stands in, so a film read by one open-ended request still moves. A request beyond a full
-window is fetched separately when no fill can reach it.
+Only an outstanding request from a settled reader can move the window.
+A near miss within the small trailing margin uses a separate fetch. A more distant
+read in either direction can restart the window once no requests need bytes inside
+it and the previous readers have been quiet for 400 ms. Repeated reads near the
+start of the file can occur during playback far into a film. Being the lowest
+offset alone does not establish a backward seek. A distant return to the
+initial RAM-sized range allows two seconds of quiet when recent reads are
+still cached. Separate requests serve these reads in the meantime. A restart
+includes a short preroll for keyframe alignment.
+
+The current offset of every live request inside the window, including a request
+to the end of the resource, also protects its next byte during trimming. The end
+is inclusive so a consumer can drain the window and still move it forward. A
+probe beyond sequential fill range cannot pull the trim point past the cache.
+A request beyond a full window is fetched separately when no fill can reach it.
 
 **Each request has one data producer at a time.** While a separate HTTP response is outstanding,
 the window does not answer that request, even if a seek or refill makes its bytes available.
@@ -296,25 +295,37 @@ keeps the loader's figures — window, ahead, readers, separate fetches — from
 last stall and from the buffer's lowest point, because those instants are over before anyone can
 photograph them and the fourth run's stalls were reported from memory.
 
-**Delivery to an open-ended request is metered.** A request for everything to the end takes whatever
-it is given, and a loader that kept giving would pull a whole film into the player's memory in minutes,
-its own budget bounding only what it kept rather than what it sent. So `LoaderGuardian` reads once a
-second how far ahead the player already holds, and while that covers more than twenty seconds nothing
-more is handed over; below it, at most sixteen megabytes a second — above any film's rate, so a healthy
-player is never starved by its own meter. Separate HTTP fetches for open-ended requests reserve
-this allowance before starting, so they share the delivery limit with the window.
+**Delivery to an open-ended request is metered.** The initial allowance is
+32 MiB. Once a second LoaderGuardian reports contiguous coverage. For a
+progressive asset, at 20 seconds
+or above the loader stops feeding open requests. Below that target it issues up
+to eight non-accumulating grants 125 ms apart. Each grant is 2 MiB, or 16 MiB
+when coverage drops below three seconds. All open requests share the grant,
+including separate fetches that reserve bytes when started. A new measurement
+invalidates older scheduled grants. A cache hit delivers at most 64 KiB per
+request per turn. Its own continuation waits 1 ms so AVFoundation can cancel
+or change ranges. New readers can take their first block immediately. While
+the continuation is queued, an unrelated new request or refill cannot give
+a reader that already took a block another turn early.
 
-The one HEAD before anything plays answers the content-information request from the server rather
-than by assumption, since a wrong length there is "does not play at all".
+**On-demand playback for local remux.** A successful HEAD must return the
+original HTTP(S) URL, MP4 type, positive length, ETag and byte-range support.
+For local hosts identified by the pairing network rules, the loader sets
+[`isEntireLengthAvailableOnDemand`](https://developer.apple.com/documentation/avfoundation/avassetresourceloadingcontentinformationrequest/isentirelengthavailableondemand)
+on the content information. This changes how AVFoundation requests data. It
+assumes low-latency access to any byte on the LAN, including a cold seek.
+Headers alone cannot guarantee that latency. Most of the file is still on
+the server. Remote and unverified origins retain progressive loading.
+For on-demand playback, the reported ranges can span the entire timeline.
+Open reads share the steady eight 2 MiB grants regardless of that estimate.
 
-**It does not make the player ask for more.** AVFoundation still decides what it wants; only how fast
-it is answered changed. What the loader adds is knowledge: whether bytes are being held that the player
-has not asked for. `WedgeDetector` reads that beside the play head and the bytes handed over, once a
-second, and a player that has stopped asking **with the answer in hand** is re-seated on a new item
-from the same loader, at the same position, exactly — which is what a viewer does with pause and play.
-A player being fed slowly is left alone, and so is one that is starving, since re-seating a player the
-server cannot keep up with would change nothing. Each re-seat is counted on the overlay, because a
-remedy that runs constantly is a symptom rather than a fix.
+**Recovery.** Once per second, LoaderGuardian compares playback position,
+delivered bytes and bytes held ahead through `WedgeDetector`. After six
+consecutive readings with no advance in either position or delivery, bytes
+ahead and no pause, PlayerView replaces the item at the same position using
+the existing loader. This can cause repeat initialization while the cache
+is full. Each replacement counts as a recovery. A successful recovery still
+means playback was interrupted.
 
 Direct play keeps the plain asset: the server never assembled that file. A switch in Settings turns
 the loader off while the mechanism is new on the hardware, so a film that will not play through it
@@ -325,8 +336,8 @@ ahead, and how many requests actually reached the server.
 
 The opt-in Settings switch overlays common playback and network metrics in every
 cache mode: disabled, memory or disk. The compact common column shows client
-version, active cache mode, position/watched time, AVPlayer buffer coverage and
-minimum, stalls/recoveries, dropped frames, errors, process resident RAM,
+version, active cache mode, position/watched time, loading mode or AVPlayer buffer
+coverage and minimum, stalls/recoveries, dropped frames, errors, process resident RAM,
 resolve/open time, network traffic and the player's throughput estimate. A second
 column exists only when the application cache is active; it contains cache
 occupancy, reader/request state and retained cache snapshots.
@@ -360,12 +371,13 @@ log updates affect it. Downloaded bytes divided by watched time is not displayed
 as the film's bitrate: prefetch and repeated reads distort that ratio. A high
 receive-rate peak does not rule out an intermittent network problem.
 
-The chart shows **AVPlayer's loaded-time estimate**, not the application's cache
-window. Touching and overlapping ranges are merged before measuring coverage from
-the play head; real gaps are not bridged. Its scale is displayed, and bars reflect
-`isPlaybackLikelyToKeepUp` rather than an arbitrary fifteen-second threshold. A
-zero estimate does not by itself prove a visible freeze. The last stall/recovery
-position and buffer estimate remain available for a photograph.
+The progressive chart measures contiguous loaded time from the play head.
+It merges touching and overlapping ranges, stops at gaps and colors the
+bars using `isPlaybackLikelyToKeepUp`. In on-demand mode the overlay labels
+the mode, omits synthetic coverage and its minimum, and charts **cache
+ahead in MiB**. Orange means zero bytes ahead of the read position in
+this mode. A zero reading on either chart cannot establish a visible
+freeze. The last stall and recovery positions remain available in both.
 
 Stalls use the larger of notification and access-log counts for each item and
 accumulate across replacements. Queued notifications from retired items are

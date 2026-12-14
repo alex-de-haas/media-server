@@ -6,6 +6,74 @@ import Testing
 
 @Suite("Loader delivery lifecycle", .serialized)
 struct RemuxLoaderTests {
+    @Test("Only a local MP4 with a fixed, range-addressable representation qualifies")
+    func localRangeSource() {
+        let local = URL(string: "http://192.168.0.2/movie.mp4")!
+        let remote = URL(string: "https://media.example.org/movie.mp4")!
+        let headers = ["Content-Length": "123", "Accept-Ranges": "bytes",
+                       "Content-Type": "video/mp4", "ETag": "\"v1\""]
+        func eligible(_ url: URL, fields: [String: String], redirect: URL? = nil) -> Bool {
+            let head = HTTPURLResponse(url: redirect ?? url, statusCode: 200, httpVersion: nil, headerFields: fields)!
+            return RemuxLoader.supportsOnDemand(origin: url, response: head)
+        }
+        #expect(eligible(local, fields: headers))
+        #expect(!eligible(remote, fields: headers))
+        #expect(!eligible(local, fields: headers, redirect: remote))
+        for key in headers.keys {
+            var incomplete = headers
+            incomplete.removeValue(forKey: key)
+            #expect(!eligible(local, fields: incomplete))
+        }
+        for (field, value) in ["Content-Length": "0", "Accept-Ranges": "none", "Content-Type": "text/html"] {
+            var changed = headers
+            changed[field] = value
+            #expect(!eligible(local, fields: changed))
+        }
+    }
+
+    @Test("Synthetic full coverage does not starve an on-demand open read", arguments: [true, false])
+    func coverageAndDelivery(local: Bool) async throws {
+        let fixture = Fixture(total: 256, local: local)
+        defer { fixture.loader.stop() }
+        let request = Request(offset: 0, length: 0, toEnd: true)
+        await fixture.onQueue { _ = fixture.loader.accept(request) }
+        let fill = try await fixture.network.range(start: 0)
+        fixture.loader.playerHolds(seconds: 7_724, duration: 7_768)
+        let advertised = await fixture.onQueue { request.onDemand }
+        #expect(advertised == local)
+        #expect(fixture.loader.makeSnapshot().onDemand == local)
+        #expect(fixture.loader.makeSnapshot().deliveryPaused == !local)
+        fill.answer(total: 256, start: 0, count: 64)
+        try await fixture.until { fixture.loader.makeSnapshot().windowBytes == 64 || request.currentOffset == 64 }
+        if !local {
+            #expect(await fixture.onQueue { request.bytes.isEmpty })
+            fixture.loader.playerHolds(seconds: 1)
+        }
+        try await fixture.until { request.currentOffset == 64 }
+        #expect(await fixture.onQueue { request.bytes } == payload(start: 0, count: 64))
+    }
+
+    @MainActor
+    @Test("The diagnostic chart switches units only for the on-demand cache")
+    func cacheChart() async throws {
+        let size = 1 << 20
+        let fixture = Fixture(total: size, budget: size, local: true)
+        let diagnostics = PlaybackDiagnostics()
+        defer { diagnostics.stop(); fixture.loader.stop() }
+        let request = Request(offset: 0, length: 1)
+        await fixture.onQueue { _ = fixture.loader.accept(request) }
+        let fill = try await fixture.network.range(start: 0)
+        fill.answer(total: size, start: 0, count: size, piece: size)
+        try await fixture.until { fixture.loader.makeSnapshot().windowBytes == size }
+        let item = AVPlayerItem(url: URL(string: "https://example.invalid/movie.mp4")!)
+        diagnostics.loader = fixture.loader
+        diagnostics.start(observing: item)
+        #expect(diagnostics.samples.last?.cacheAheadMiB == 1)
+        diagnostics.loader = nil
+        diagnostics.start(observing: item)
+        #expect(diagnostics.samples.last?.cacheAheadMiB == nil)
+    }
+
     @Test("An open-ended reader continues beyond the first full window with exact bytes")
     func openEndedRefills() async throws {
         let fixture = Fixture(total: 256)
@@ -77,6 +145,132 @@ struct RemuxLoaderTests {
         #expect(details.lastRestart?.toEnd == false)
     }
 
+    @Test("A parallel small read and cancellation can interleave with a large cache hit")
+    func parallelReadsDuringDelivery() async throws {
+        let size = 2 << 20
+        let fixture = Fixture(total: size, budget: size)
+        defer { fixture.loader.stop() }
+        let first = Request(offset: 0, length: 1)
+        await fixture.onQueue { _ = fixture.loader.accept(first) }
+        let fill = try await fixture.network.range(start: 0)
+        fill.answer(total: size, start: 0, count: size, piece: 64 << 10)
+        try await fixture.until { fixture.loader.makeSnapshot().windowBytes == size }
+
+        let video = Request(offset: 0, length: size)
+        let audio = Request(offset: 512 << 10, length: 64 << 10)
+        let partial = await fixture.onQueue {
+            _ = fixture.loader.accept(video)
+            _ = fixture.loader.accept(audio)
+            fixture.loader.cancel(video)
+            return video.bytes.count
+        }
+        let result = await fixture.onQueue { (video.bytes.count, video.finished, audio.bytes, audio.finished) }
+        // Registering another reader must not advance the old one before its continuation.
+        #expect(partial == 64 << 10)
+        #expect(result.0 == partial && !result.1)
+        #expect(result.3)
+        #expect(result.2 == payload(start: 512 << 10, count: 64 << 10))
+        #expect(fixture.loader.makeSnapshot().outstanding == 0)
+        #expect(fixture.loader.makeSnapshot().asides == 0)
+    }
+
+    @Test("A full player invalidates outstanding grants, and an underfilled player resumes between samples")
+    func pacedDelivery() async throws {
+        let size = 5 << 20
+        let fixture = Fixture(total: size, budget: size)
+        defer { fixture.loader.stop() }
+        fixture.loader.playerHolds(seconds: 20)
+        let stream = Request(offset: 0, length: 0, toEnd: true)
+        await fixture.onQueue { _ = fixture.loader.accept(stream) }
+        let fill = try await fixture.network.range(start: 0)
+        fill.answer(total: size, start: 0, count: size, piece: 1 << 20)
+        try await fixture.until { fixture.loader.makeSnapshot().windowBytes == size }
+
+        fixture.loader.playerHolds(seconds: 5)
+        try await fixture.until { stream.currentOffset >= 2 << 20 }
+        fixture.loader.playerHolds(seconds: 20)
+        let paused = await fixture.onQueue { stream.currentOffset }
+        try await Task.sleep(for: .milliseconds(200))
+        let after = await fixture.onQueue { stream.currentOffset }
+        #expect(paused == 2 << 20)
+        #expect(after == paused)
+
+        // The next sample grants 2 MiB now and another slice without a new player reading.
+        fixture.loader.playerHolds(seconds: 5)
+        try await fixture.until { stream.finished }
+        let bytes = await fixture.onQueue { stream.bytes }
+        #expect(bytes == payload(start: 0, count: size))
+        #expect(fixture.loader.makeSnapshot().asides == 0)
+    }
+
+    @Test("Concurrent open requests share each grant while bounded cache reads continue",
+          arguments: [(5.0, 2, 1), (2.9, 16, 2)])
+    func sharedGrant(_ seconds: Double, _ expectedMiB: Int, _ expectedFetches: Int) async throws {
+        let total = 64 << 20
+        let fixture = Fixture(total: total)
+        defer { fixture.loader.stop() }
+        let first = Request(offset: 0, length: 1)
+        await fixture.onQueue { _ = fixture.loader.accept(first) }
+        let fill = try await fixture.network.range(start: 0)
+        fill.answer(total: total, start: 0, count: 64)
+        try await fixture.until { first.finished }
+
+        let left = Request(offset: 16 << 20, length: 0, toEnd: true)
+        let right = Request(offset: 32 << 20, length: 0, toEnd: true)
+        let cached = Request(offset: 8, length: 8)
+        fixture.loader.playerHolds(seconds: 20)
+        await fixture.onQueue {
+            _ = fixture.loader.accept(left)
+            _ = fixture.loader.accept(right)
+            // Queue both readings together so only one grant can run.
+            fixture.loader.playerHolds(seconds: seconds)
+            fixture.loader.playerHolds(seconds: 20)
+        }
+        let bytes = await fixture.onQueue {
+            _ = fixture.loader.accept(cached)
+            return cached.bytes
+        }
+        let snapshot = fixture.loader.makeSnapshot()
+        #expect(snapshot.deliveryPaused)
+        #expect(snapshot.asideRequestedBytes == Int64(expectedMiB << 20))
+        #expect(snapshot.asides == expectedFetches)
+        #expect(bytes == payload(start: 8, count: 8))
+        #expect(snapshot.outstanding == 2)
+        await fixture.onQueue {
+            fixture.loader.cancel(left)
+            fixture.loader.cancel(right)
+        }
+    }
+
+    @Test("Midpoint probes cannot evict an active open-ended read")
+    func openReaderAndMidpoint() async throws {
+        let fixture = Fixture(total: 2_048)
+        defer { fixture.loader.stop() }
+        let stream = Request(offset: 0, length: 0, toEnd: true)
+        fixture.loader.playerHolds(seconds: 20)
+        await fixture.onQueue { _ = fixture.loader.accept(stream) }
+        let fill = try await fixture.network.range(start: 0)
+        fill.answer(total: 2_048, start: 0, count: 64)
+        try await fixture.until { fixture.loader.makeSnapshot().windowBytes == 64 }
+
+        // tvOS 27 made three consecutive 64 KiB reads halfway through the film at startup.
+        for offset in [1_024, 1_032, 1_040] {
+            let probe = Request(offset: Int64(offset), length: 8)
+            await fixture.onQueue { _ = fixture.loader.accept(probe) }
+            let snapshot = fixture.loader.makeSnapshot()
+            try #require(snapshot.restarts == 0)
+            try #require(snapshot.windowBytes == 64)
+            let aside = try await fixture.network.range(start: offset)
+            aside.answer(total: 2_048, start: offset, count: 8)
+            try await fixture.until { probe.finished }
+        }
+        fixture.loader.playerHolds(seconds: 0)
+        try await fixture.until { stream.currentOffset >= 64 }
+        let received = await fixture.onQueue { stream.bytes }
+        #expect(received == payload(start: 0, count: 64))
+        #expect(fixture.loader.makeSnapshot().asideBehind == 0)
+    }
+
     @Test("A speculative reader inside the window cannot evict the next small play-head read")
     func speculativeDoesNotEvict() async throws {
         let fixture = Fixture(total: 1_024, budget: 256)
@@ -101,7 +295,7 @@ struct RemuxLoaderTests {
     func stepsBackward() async throws {
         // The window keeps sixteen bytes behind the lowest reader. A reader's third read at 216, out
         // of the initial window's reach, restarts it a tail before: [200, 264).
-        let fixture = Fixture(total: 1_024, budget: 64, tail: 16)
+        let fixture = Fixture(total: 1_024, budget: 64, tail: 16, quiet: 0.1)
         defer { fixture.loader.stop() }
         for offset in [200, 208] {
             let read = Request(offset: Int64(offset), length: 8)
@@ -127,6 +321,7 @@ struct RemuxLoaderTests {
         #expect(stepped == payload(start: 192, count: 8))
         #expect(fixture.loader.makeSnapshot().restarts == 1)
 
+        try await Task.sleep(for: .milliseconds(200))
         // A step back past the tail is a seek: its first reads are fetched on their own, the third
         // shows a reader there — the lowest still reading — and the window restarts a tail before it.
         for offset in [100, 108] {
@@ -148,9 +343,9 @@ struct RemuxLoaderTests {
         #expect(fixture.loader.makeSnapshot().lastRestart?.offset == 116)
     }
 
-    @Test("A probe of a place behind the play head is fetched on its own, and the window stays")
-    func probeBehind() async throws {
-        let fixture = Fixture(total: 2_048, budget: 64, tail: 16)
+    @Test("Repeated backward reads cannot take the window from an active reader", arguments: [false, true])
+    func probeBehind(_ atStart: Bool) async throws {
+        let fixture = Fixture(total: 2_048, budget: 64, tail: 16, quiet: atStart ? 0.1 : 0.4)
         defer { fixture.loader.stop() }
         for offset in [1_000, 1_008] {
             let read = Request(offset: Int64(offset), length: 8)
@@ -166,8 +361,10 @@ struct RemuxLoaderTests {
         try await fixture.until { settling.finished }
         #expect(fixture.loader.makeSnapshot().restarts == 1)
 
-        // Two reads at the middle of the file, far behind: a probe, not a seek.
-        for offset in [100, 108] {
+        // A third read used to evict the current window even while it was active.
+        // The beginning of the file is probed even between bursts of play-head reads.
+        if atStart { try await Task.sleep(for: .milliseconds(200)) }
+        for offset in (atStart ? [8, 16, 24, 32] : [100, 108, 116, 124]) {
             let read = Request(offset: Int64(offset), length: 8)
             await fixture.onQueue { _ = fixture.loader.accept(read) }
             let alone = try await fixture.network.range(start: offset)
@@ -181,7 +378,7 @@ struct RemuxLoaderTests {
         #expect(bytes == payload(start: 1_024, count: 8))
         let details = fixture.loader.makeSnapshot()
         #expect(details.restarts == 1)
-        #expect(details.asideBehind == 2)
+        #expect(details.asideBehind == 4)
         // The probe does not stop the trim either: the window still stands behind the play head.
         #expect(details.aheadBytes == 40)
     }
@@ -470,7 +667,7 @@ struct RemuxLoaderTests {
         await fixture.onQueue { _ = fixture.loader.accept(large) }
         try await fixture.until { large.finished }
         #expect(await fixture.onQueue { large.bytes } == payload(start: 0, count: size))
-        #expect(await fixture.onQueue { large.maximumDelivery } <= 1 << 20)
+        #expect(await fixture.onQueue { large.maximumDelivery } <= 64 << 10)
     }
 
     @Test("Duration grows disk prefetch independently of player delivery, within capacity",
@@ -590,7 +787,8 @@ private final class Request: LoadingRequest, LoadingDataRequest, @unchecked Send
         requestedLength = length
         requestsAllDataToEndOfResource = toEnd
     }
-    func describe(length: Int64) {}
+    var onDemand: Bool?
+    func describe(length: Int64, onDemand: Bool) { self.onDemand = onDemand }
     func respond(with data: Data) { maximumDelivery = max(maximumDelivery, data.count); bytes.append(data) }
     func finishLoading() { finished = true }
     func finishLoading(with error: (any Error)?) { self.error = error; finished = true }
@@ -602,10 +800,10 @@ private final class Fixture: @unchecked Sendable {
     private let host: String
     /// Byte-scale slack for the ledger, as its own tests use: with the loader's megabytes every read
     /// here would be one reader. Behind, enough for a step back of a few reads to stay the reader.
-    init(total: Int, budget: Int = 64, tail: Int64 = 0, quiet: TimeInterval = 2, diskRoot: URL? = nil, diskBudget: Int? = nil,
-         cacheStorage: PlaybackCacheStorage? = nil) {
+    init(total: Int, budget: Int = 64, tail: Int64 = 0, quiet: TimeInterval = 0.4, diskRoot: URL? = nil, diskBudget: Int? = nil,
+         cacheStorage: PlaybackCacheStorage? = nil, local: Bool = false) {
         network = Network(total: total)
-        host = UUID().uuidString.lowercased()
+        host = UUID().uuidString.lowercased() + (local ? ".local" : "")
         Stub.register(network, host: host)
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [Stub.self]
@@ -674,7 +872,8 @@ private final class Stub: URLProtocol, @unchecked Sendable {
     override func stopLoading() { state.withLock { stopped = true } }
     func answerHead(total: Int) {
         client!.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 200,
-            httpVersion: nil, headerFields: ["Content-Length": "\(total)", "ETag": "\"fixture-v1\""])!, cacheStoragePolicy: .notAllowed)
+            httpVersion: nil, headerFields: ["Content-Length": "\(total)", "ETag": "\"fixture-v1\"",
+                "Accept-Ranges": "bytes", "Content-Type": "video/mp4"])!, cacheStoragePolicy: .notAllowed)
         client!.urlProtocolDidFinishLoading(self)
     }
     /// The bytes arrive in pieces of `piece`: eight, as the byte-scale cases read, unless a
