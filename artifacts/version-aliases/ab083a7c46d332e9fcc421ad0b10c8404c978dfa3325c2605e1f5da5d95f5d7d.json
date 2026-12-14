@@ -1,0 +1,1 @@
+{"appId":"com.haas.media-server","digest":"sha256:b2700ae811f4923fb9bcffd624e71612c6d9993a2c963183fb60bb5fae563921","platforms":["linux/amd64","linux/arm64"],"repository":"ghcr.io/alex-de-haas/media-server-api","version":"0.100.4"}
