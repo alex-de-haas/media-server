@@ -24,8 +24,8 @@ importers:
         specifier: ^3.2.2
         version: 3.2.2(react@19.3.1)
       '@hosty-sdk/app':
-        specifier: ^0.58.0
-        version: 0.58.0(@types/react@19.3.3)(next@16.4.6(@babel/core@7.29.7(supports-color@7.2.0))(@opentelemetry/api@1.10.0)(@playwright/test@1.65.1)(@types/node@26.6.11)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+        specifier: ^0.61.1
+        version: 0.61.1(@types/react@19.3.3)(next@16.4.6(@babel/core@7.29.7(supports-color@7.2.0))(@opentelemetry/api@1.10.0)(@playwright/test@1.65.1)(@types/node@26.6.11)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@opentelemetry/api':
         specifier: ^1.10.0
         version: 1.10.0
@@ -399,8 +399,8 @@ packages:
   '@floating-ui/utils@0.2.12':
     resolution: {integrity: sha512-HpCo8tmWzLVad5s2d19EhAz5zqrrQ6s69qd6moPMQvkOuSwDT1YgRfWSVuc4ennqrgv3OHppiOGMQ7oC13yIww==}
 
-  '@hosty-sdk/app@0.58.0':
-    resolution: {integrity: sha512-Zjgws+ue5VKSmJx+SLjKf+lH5r7Q9RTwmFZOlr9pbZrOZ1aiKE5S14AopWpuqFrG7TefF8HaHlx2RMuJNUIBZQ==}
+  '@hosty-sdk/app@0.61.1':
+    resolution: {integrity: sha512-1UxoRuWC/DRiw3t0VUwkUwFTvD3P8zOiFBMvOcGlwoemPDD79771mu4uLrJLig3wXDZi2HuvpwBf0XiQk7R32w==}
     peerDependencies:
       next: ^16.4.5
       react: ^19.2.8
@@ -3128,8 +3128,8 @@ packages:
     resolution: {integrity: sha512-03KrMbjIFDWQR5RNPrSw3bd1r12JpyFQl9/yxjUbJtqkjmllqC5lFjZh6ujeuJCKr8EOQvRW872Oy/az+nLYxg==}
     engines: {node: '>=20.18.1'}
 
-  undici@8.13.0:
-    resolution: {integrity: sha512-mxbeyRlRhHUTWE1zf/FwDOXTKMhE1vMQRz/o2oOir/5fIWsB79TeZrByMkj019EdDuxPg03jprCjFLxLkmxTCQ==}
+  undici@8.14.1:
+    resolution: {integrity: sha512-mZ8eZekRw1Cv94xAigmXNwZJqvLz8VSt4w61TYkf61twqjTMog818vNzOIbnnuUeyWE5VrKQHG3607WVwRHEGQ==}
     engines: {node: '>=22.19.0'}
 
   unicorn-magic@0.3.0:
@@ -3669,12 +3669,12 @@ snapshots:
 
   '@floating-ui/utils@0.2.12': {}
 
-  '@hosty-sdk/app@0.58.0(@types/react@19.3.3)(next@16.4.6(@babel/core@7.29.7(supports-color@7.2.0))(@opentelemetry/api@1.10.0)(@playwright/test@1.65.1)(@types/node@26.6.11)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
+  '@hosty-sdk/app@0.61.1(@types/react@19.3.3)(next@16.4.6(@babel/core@7.29.7(supports-color@7.2.0))(@opentelemetry/api@1.10.0)(@playwright/test@1.65.1)(@types/node@26.6.11)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
     dependencies:
       '@noble/hashes': 2.4.0
       lucide-react: 1.82.0(@types/react@19.3.3)(react@19.3.1)
       server-only: 0.0.1
-      undici: 8.13.0
+      undici: 8.14.1
     optionalDependencies:
       next: 16.4.6(@babel/core@7.29.7(supports-color@7.2.0))(@opentelemetry/api@1.10.0)(@playwright/test@1.65.1)(@types/node@26.6.11)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       react: 19.3.1
@@ -6438,7 +6438,7 @@ snapshots:
 
   undici@7.30.1: {}
 
-  undici@8.13.0: {}
+  undici@8.14.1: {}
 
   unicorn-magic@0.3.0: {}
 
