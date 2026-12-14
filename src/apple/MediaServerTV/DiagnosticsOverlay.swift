@@ -36,11 +36,15 @@ struct DiagnosticsOverlay: View {
                     .foregroundStyle(.white.opacity(0.65))
             }
             row("Position / watched", String(format: "%.0f / %.0f s", diagnostics.position, diagnostics.watched))
-            row("Player buffer", String(format: "%.1f s · %@", diagnostics.bufferAhead,
-                                        diagnostics.keepingUp ? "keeping up" : "not keeping up"),
-                warn: !diagnostics.keepingUp)
-            if diagnostics.lowestBuffer.isFinite {
-                row("Minimum estimate", String(format: "%.1f s at %.0f s", diagnostics.lowestBuffer, diagnostics.lowestAt))
+            if diagnostics.loaderDetails?.onDemand == true {
+                row("AVPlayer loading", "On demand")
+            } else {
+                row("Player buffer", String(format: "%.1f s · %@", diagnostics.bufferAhead,
+                                            diagnostics.keepingUp ? "keeping up" : "not keeping up"),
+                    warn: !diagnostics.keepingUp)
+                if diagnostics.lowestBuffer.isFinite {
+                    row("Minimum estimate", String(format: "%.1f s at %.0f s", diagnostics.lowestBuffer, diagnostics.lowestAt))
+                }
             }
             row("Stalls / recoveries", "\(diagnostics.stalls) / \(diagnostics.recoveries)",
                 warn: diagnostics.stalls > 0 || diagnostics.recoveries > 0)
@@ -121,7 +125,7 @@ struct DiagnosticsOverlay: View {
             if let moment = diagnostics.lastRecovery {
                 cacheMoment("AT LAST RECOVERY", moment)
             }
-            if let moment = diagnostics.lowestMoment {
+            if !details.onDemand, let moment = diagnostics.lowestMoment {
                 cacheMoment("AT MINIMUM BUFFER", moment)
             }
         }
@@ -141,7 +145,8 @@ struct DiagnosticsOverlay: View {
     }
 
     private func describe(_ moment: PlaybackDiagnostics.Moment) -> String {
-        String(format: "%.0f s · buffer %.1f s", moment.position, moment.bufferAhead)
+        if moment.window?.onDemand == true { return String(format: "%.0f s", moment.position) }
+        return String(format: "%.0f s · buffer %.1f s", moment.position, moment.bufferAhead)
     }
 
     private func seconds(_ value: Double?) -> String {
@@ -165,17 +170,21 @@ struct DiagnosticsOverlay: View {
     }
 
     private var sparkline: some View {
-        let recent = diagnostics.samples.suffix(60)
-        let peak = max(recent.map(\.bufferAhead).max() ?? 1, 1)
+        let cache = diagnostics.loaderDetails?.onDemand == true
+        let recent = diagnostics.samples.suffix(60).filter { ($0.cacheAheadMiB != nil) == cache }
+        let peak = max(recent.map { $0.cacheAheadMiB ?? $0.bufferAhead }.max() ?? 1, 1)
+        let label = cache ? "Cache ahead · 60 s · scale 0–%.1f MiB" : "Player buffer estimate · 60 s · scale 0–%.1f s"
         return VStack(alignment: .leading, spacing: 4) {
-            Text(String(format: "Player buffer estimate · 60 s · scale 0–%.1f s", peak))
+            Text(String(format: label, peak))
                 .font(.system(size: 16, design: .monospaced))
                 .foregroundStyle(.white.opacity(0.65))
             HStack(alignment: .bottom, spacing: 2) {
                 ForEach(recent) { sample in
+                    let value = sample.cacheAheadMiB ?? sample.bufferAhead
+                    let warn = cache ? value == 0 : !sample.keepingUp
                     RoundedRectangle(cornerRadius: 1)
-                        .fill(sample.keepingUp ? .white.opacity(0.8) : Color.orange)
-                        .frame(width: 7, height: max(2, 36 * sample.bufferAhead / peak))
+                        .fill(warn ? Color.orange : .white.opacity(0.8))
+                        .frame(width: 7, height: max(2, 36 * value / peak))
                 }
             }
             .frame(height: 36, alignment: .bottom)

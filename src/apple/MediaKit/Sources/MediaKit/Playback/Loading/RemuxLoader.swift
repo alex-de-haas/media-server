@@ -21,8 +21,8 @@ import os
 /// One thing it must not do is answer an open-ended request at line rate. A request for "everything
 /// to the end" accepts whatever it is given, and a loader that keeps giving would pull a whole film
 /// into the player's memory in minutes with its own budget bounding only what *it* kept. Delivery to
-/// such a request is therefore metered by what the player already holds ahead of the play head —
-/// which is, at last, a read-ahead in seconds under our control.
+/// such requests is metered separately from bounded reads. Progressive playback also
+/// uses the player's reported forward buffer to pause or accelerate that delivery.
 ///
 /// Every piece of state lives on one serial queue: AVFoundation calls in on it, and the session's
 /// delegate queue is bound to it, so there is nothing to lock except what other threads read.
@@ -54,6 +54,8 @@ public final class RemuxLoader: NSObject, AVAssetResourceLoaderDelegate, @unchec
         public var maximumDiskReadMS: Double = 0
         public var maximumDiskWriteMS: Double = 0
         public var deliveryPaused = false
+        /// In this mode AVPlayer may report the whole timeline as loaded, even on a cache miss.
+        public var onDemand = false
 
         /// How often the window was moved for a seek, and how often a request was fetched on its own.
         /// The first television run showed both running wild — twenty requests a second, the window
@@ -120,9 +122,14 @@ public final class RemuxLoader: NSObject, AVAssetResourceLoaderDelegate, @unchec
     private let relay = Relay()
     private let session: URLSession
 
-    /// How much an open-ended request may be given per second while the player is below `target`.
-    /// Existing delivery policy, kept separate from disk prefetch for this experiment.
-    private static let allowancePerSecond = 16 << 20
+    // AVFoundation cancels and reissues overlapping ranges. Bound the work it can
+    // enqueue before a cancellation reaches the delegate, independently of HTTP fills.
+    private static let deliverySlice = 64 << 10
+
+    // Eight non-accumulating grants per sample. Keep the 16 MiB/s steady limit and
+    // allow the previous one-second grant per slice below three seconds of coverage.
+    private static let grantsPerSample = 8
+    private static let steadyAllowance = 16 << 20
 
     /// Before the first reading of the player arrives, so the first frames are not waited for.
     private static let initialAllowance = 32 << 20
@@ -131,6 +138,7 @@ public final class RemuxLoader: NSObject, AVAssetResourceLoaderDelegate, @unchec
     private static let asideLimit = 8 << 20
 
     // Everything below is touched on `queue` only.
+    private var onDemand = false
     private var total: Int64?
     private var entityTag: String?
     private var fetchEnd: Int64 = 0
@@ -150,7 +158,7 @@ public final class RemuxLoader: NSObject, AVAssetResourceLoaderDelegate, @unchec
     private var asideSmall = 0
     private var asideRequestedBytes: Int64 = 0
     private var lastRestart: Restart?
-    private var playerAhead: Double = 0
+    private var grantID = 0
     private var allowance = RemuxLoader.initialAllowance
     private var stopped = false
 
@@ -179,7 +187,7 @@ public final class RemuxLoader: NSObject, AVAssetResourceLoaderDelegate, @unchec
 
     init(origin: URL, budget: Int, tail: Int64, lag: Int64, target: Double,
          configuration: URLSessionConfiguration, readers: ReaderLedger = ReaderLedger(),
-         quiet: TimeInterval = 2, cacheStorage: PlaybackCacheStorage = .memory, diskRoot: URL? = nil,
+         quiet: TimeInterval = 0.4, cacheStorage: PlaybackCacheStorage = .memory, diskRoot: URL? = nil,
          diskBudget: Int = DiskByteWindow.maximumBudget) {
         self.origin = origin
         self.memoryBudget = budget
@@ -231,8 +239,7 @@ public final class RemuxLoader: NSObject, AVAssetResourceLoaderDelegate, @unchec
     }
 
     /// How far ahead of the play head the player already holds, read off it once a second by whoever
-    /// can see it. This is the meter on open-ended delivery: below `target` the request is fed, at or
-    /// above it nothing more is handed over until the player has consumed some.
+    /// can see it. For progressive playback, pause open-ended delivery at the target.
     public func playerHolds(seconds: Double, duration: Double = .nan) {
         queue.async {
             if self.window is DiskByteWindow, let total = self.total,
@@ -242,9 +249,25 @@ public final class RemuxLoader: NSObject, AVAssetResourceLoaderDelegate, @unchec
                 self.desiredBytes = max(1, Int(min(Double(self.window.budget), max(Double(self.memoryBudget), rate * 360))))
                 self.retentionTail = Int64(min(Double(self.desiredBytes) / 6, rate * 60))
             }
-            self.playerAhead = seconds
-            self.allowance = seconds < self.target ? Self.allowancePerSecond : 0
-            self.serve()
+            self.grantID &+= 1
+            // On-demand loadedTimeRanges can cover the entire remaining film. Keep the
+            // steady byte cap, but never let that synthetic coverage block an open read.
+            let urgent = !self.onDemand && seconds < 3
+            let feed = self.onDemand || seconds < self.target
+            let bytes = urgent ? Self.steadyAllowance : Self.steadyAllowance / Self.grantsPerSample
+            self.grant(id: self.grantID, bytes: bytes, remaining: feed ? Self.grantsPerSample : 0)
+        }
+    }
+
+    // A newer reading (including a full player) invalidates all outstanding grants.
+    // If readings stop, this finite chain cannot keep feeding the player indefinitely.
+    private func grant(id: Int, bytes: Int, remaining: Int) {
+        guard !stopped, id == grantID else { return }
+        allowance = remaining > 0 ? bytes : 0
+        serve()
+        guard remaining > 1 else { return }
+        queue.asyncAfter(deadline: .now() + 1.0 / Double(Self.grantsPerSample)) { [weak self] in
+            self?.grant(id: id, bytes: bytes, remaining: remaining - 1)
         }
     }
 
@@ -326,6 +349,19 @@ public final class RemuxLoader: NSObject, AVAssetResourceLoaderDelegate, @unchec
 
     // MARK: - Learning the resource
 
+    /// Fast LAN remux only. The server can read any range of a fixed representation
+    /// immediately, including ranges outside our window. This assumes a responsive
+    /// local origin. Remote, redirected and unverified sources stay progressive.
+    static func supportsOnDemand(origin: URL, response: HTTPURLResponse) -> Bool {
+        guard let scheme = origin.scheme, ["http", "https"].contains(scheme),
+              let host = origin.host, PairingSession.isOnThisNetwork(host),
+              response.url == origin, response.statusCode == 200, response.mimeType == "video/mp4",
+              let length = response.value(forHTTPHeaderField: "Content-Length").flatMap(Int64.init),
+              length > 0, response.value(forHTTPHeaderField: "Accept-Ranges")?.lowercased() == "bytes",
+              let tag = response.value(forHTTPHeaderField: "ETag"), !tag.isEmpty else { return false }
+        return true
+    }
+
     /// One HEAD, once, to answer the content-information request. A wrong answer here is "does not
     /// play at all" rather than "plays worse", so it is taken from the server and not assumed.
     private func learn() {
@@ -350,6 +386,7 @@ public final class RemuxLoader: NSObject, AVAssetResourceLoaderDelegate, @unchec
                 return
             }
 
+            self.onDemand = Self.supportsOnDemand(origin: self.origin, response: http)
             self.total = length
             self.entityTag = http.value(forHTTPHeaderField: "ETag")
             if self.useDiskCache {
@@ -389,7 +426,7 @@ public final class RemuxLoader: NSObject, AVAssetResourceLoaderDelegate, @unchec
         var lowestReader: Int64?
 
         for request in pending {
-            request.describe(length: total)
+            request.describe(length: total, onDemand: onDemand)
 
             guard let data = request.loadingData else {
                 request.finishLoading()
@@ -410,9 +447,10 @@ public final class RemuxLoader: NSObject, AVAssetResourceLoaderDelegate, @unchec
             }
 
             live.append((request, data, owed))
-            // Only a reader that started at or behind demand may stand in for the ledger when it
-            // has nothing: a speculative one ahead is not what the window follows.
-            if data.requestedOffset <= demand + tail {
+            // The ledger sees bounded reads only. An outstanding read inside the window
+            // also owns its next byte, even if its producer is paused at the delivery limit.
+            // Include the end so a reader that just drained the window can advance it.
+            if (window.start...window.end).contains(owed.lowerBound) {
                 lowestReader = min(lowestReader ?? owed.lowerBound, owed.lowerBound)
             }
         }
@@ -424,26 +462,26 @@ public final class RemuxLoader: NSObject, AVAssetResourceLoaderDelegate, @unchec
         let now = Self.uptime
         readers.expire(at: now)
 
-        // A settled reader somewhere the window does not hold and the fill will not reach is a seek,
-        // or a window that ran ahead of the play head, and the window restarts for it — unless a
-        // reader below it is still reading from the window, settled or not. A stray far *above* one
-        // the window serves is the speculative reader or the probe AVFoundation makes at the middle
-        // of a film — the fifth run counted the window sent to the middle of a sixty-gigabyte file
-        // on a spinning disk once per re-seat — and its reads are fetched on their own instead. The
-        // play head at the start of a film is served from its first read, so a speculative reader
-        // that settles first still waits. The same probe made past the middle is *below* the play
-        // head and never restarts anything: the ledger does not settle a reader on a probe's two
-        // reads, and a seek shows itself by reading on. After a forward seek the reader left behind
-        // falls quiet, and the reader at the new place has nothing served below it; a backward seek
-        // has nothing below it at all, and restarts at once. One a little behind the start is not a
-        // stray in the first place: the fourth run showed a seek settling by steps of a megabyte or
-        // two *backwards*, on the keyframe before its target, and a window discarded at every step.
-        // Within a tail, the separate fetches carry it the short way.
+        // A seek can go either way. tvOS revisits the first few seconds even after
+        // a seek deep into a film. Never evict an active window just because that
+        // reader is lower. Only a live read can initiate a move, so a completed
+        // probe cannot trigger a late restart when the current reader falls quiet.
         let waiting = Set(live.map { $0.data.requestedOffset })
         let reading = readers.reading(at: now, quiet: quiet, waiting: waiting)
-        let served = reading.filter { !isStray($0) }.map(\.last).min()
-        let strays = reading.filter { $0.reads > ReaderLedger.probeReads && isStray($0) }
-        if let stray = strays.min(by: { $0.last < $1.last }), served.map({ stray.last < $0 }) ?? true {
+        let servingReader = reading.contains { !isStray($0) }
+        let strays = reading.filter { reader in
+            guard reader.reads > ReaderLedger.probeReads, waiting.contains(reader.last),
+                  isStray(reader) else { return false }
+            // At 22 minutes tvOS still probes the first seconds of media in bursts
+            // between play-head reads. Give those the original two-second grace.
+            // Separate fetches answer them immediately, including a real rewind.
+            if reader.last < memoryBudget, window.start - reader.last > memoryBudget {
+                return !readers.readers.contains { now - $0.seen <= 2 && window.holds($0.last) }
+            }
+            return true
+        }
+        if !servingReader, lowestReader == nil,
+           let stray = strays.min(by: { $0.last < $1.last }) {
             // The reader's own read at that offset, when a bigger one begins there too.
             let there = live.filter { $0.owed.lowerBound == stray.last }
             let cause = there.min { $0.data.requestedLength < $1.data.requestedLength }
@@ -457,32 +495,33 @@ public final class RemuxLoader: NSObject, AVAssetResourceLoaderDelegate, @unchec
             restart(at: max(0, stray.last - tail))
             restarts += 1
             readers.keep(only: stray)
+            lowestReader = nil
         }
 
-        // Behind the lowest reader the window can still serve, minus a tail: one farther below the
-        // start than that is a probe of a place passed, or is about to restart the window itself.
-        // With no reader known the lowest continuing request inside the window stands in — an
-        // open-ended request may be the only consumer of the film, and without this its consumed
-        // bytes would fill the budget for ever with no refill. The end is inclusive on purpose: a
-        // reader that has consumed everything held stands one past the last byte, and that is
-        // exactly the moment the window must move on from it.
-        if let lowest = readers.lowest(atOrAbove: window.start - tail) {
-            demand = lowest
-        } else if let offset = lowestReader, offset >= window.start, offset <= window.end {
-            demand = offset
+        // A far probe can be the only bounded reader. It must neither discard the
+        // open stream's bytes nor pull demand beyond the reach of sequential filling.
+        if let lowest = readers.lowest(atOrAbove: window.start - tail),
+           window.place(lowest, lag: lag) != .away {
+            demand = min(lowest, lowestReader ?? lowest)
+        } else if let lowestReader {
+            demand = lowestReader
         }
 
         // Free consumed bytes before deciding whether an ahead request needs a separate fetch.
         do { try window.trim(keepingFrom: demand - retentionTail) }
         catch { abandonDiskCache(); scheduleServing(); return }
 
+        // Preserve the yield even when a fill or a new request calls serve() again.
+        // Snapshot it once so scheduling for the first reader cannot delay its peers.
+        let continuationPending = servingScheduled
         for (request, data, owed) in live {
             // One producer owns a request until its HTTP response completes. A window refill or
             // restart must not advance currentOffset underneath that response.
             guard aside[ObjectIdentifier(request)] == nil else { continue }
             switch window.place(owed.lowerBound, lag: lag) {
             case .held:
-                var limit = min(owed.count, 1 << 20)
+                if continuationPending && owed.lowerBound > data.requestedOffset { continue }
+                var limit = min(owed.count, Self.deliverySlice)
                 if data.requestsAllDataToEndOfResource {
                     // Metered: an open-ended request takes whatever it is given, and the player's
                     // own buffer is where it would go.
@@ -632,8 +671,10 @@ public final class RemuxLoader: NSObject, AVAssetResourceLoaderDelegate, @unchec
 
     private func scheduleServing() {
         guard !servingScheduled, !stopped else { return }
+        // Yield to changes in demand instead of immediately queuing the next cached
+        // response. New reads, cancellations and incoming bytes still call serve directly.
         servingScheduled = true
-        queue.async {
+        queue.asyncAfter(deadline: .now() + .milliseconds(1)) {
             self.servingScheduled = false
             self.serve()
         }
@@ -763,6 +804,7 @@ public final class RemuxLoader: NSObject, AVAssetResourceLoaderDelegate, @unchec
             readers: reading.count,
             readerSpread: (reading.map(\.last).max() ?? 0) - (reading.map(\.last).min() ?? 0))
 
+        copy.onDemand = onDemand
         copy.diskCache = window is DiskByteWindow
         copy.cacheBudget = desiredBytes
         copy.behindBytes = max(0, min(demand, window.end) - window.start)

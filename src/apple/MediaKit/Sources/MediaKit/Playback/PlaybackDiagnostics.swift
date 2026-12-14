@@ -18,6 +18,9 @@ public final class PlaybackDiagnostics {
         /// Contiguous loaded-time coverage past the play head, as reported by AVPlayer.
         public let bufferAhead: Double
 
+        /// On-demand assets can report coverage to EOF. Chart actual cache bytes instead.
+        public let cacheAheadMiB: Double?
+
         public let stalls: Int
         public let observedBitrate: Double
         public let keepingUp: Bool
@@ -259,7 +262,7 @@ public final class PlaybackDiagnostics {
             openSeconds = Date().timeIntervalSince(opened)
         }
 
-        if ahead < lowestBuffer, watched > 5 {
+        if loaderDetails?.onDemand != true, ahead < lowestBuffer, watched > 5 {
             lowestBuffer = ahead
             lowestAt = position
             lowestMoment = Moment(position: position, bufferAhead: ahead, window: loaderDetails)
@@ -270,7 +273,9 @@ public final class PlaybackDiagnostics {
         }
 
         samples.append(Sample(
-            at: Date(), position: position, bufferAhead: ahead, stalls: stalls,
+            at: Date(), position: position, bufferAhead: ahead,
+            cacheAheadMiB: loaderDetails.flatMap { $0.onDemand ? Double($0.aheadBytes) / 1_048_576 : nil },
+            stalls: stalls,
             observedBitrate: event?.observedBitrate ?? 0,
             keepingUp: item.isPlaybackLikelyToKeepUp,
             bytesTransferred: network.bytes ?? -1,
