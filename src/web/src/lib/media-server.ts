@@ -545,7 +545,7 @@ export interface TitlePreview {
   mediaItemId: string | null;
 }
 
-export interface MovieRelease {
+interface ReleaseSearchResult {
   id: string;
   title: string;
   source: string;
@@ -553,6 +553,12 @@ export interface MovieRelease {
   sizeBytes: number | null;
   seeders: number | null;
   detailsUrl?: string | null;
+}
+
+interface ReleaseSearchResponse {
+  configured: boolean;
+  releases: ReleaseSearchResult[];
+  failedTrackers?: string[];
 }
 
 export interface ReleaseSearchMovie {
@@ -1068,9 +1074,13 @@ export const mediaServer = {
     if (year != null) query.set("year", String(year));
     if (tmdbId) query.set("tmdbId", tmdbId);
     if (imdbId) query.set("imdbId", imdbId);
-    return apiJson<{ configured: boolean; releases: MovieRelease[]; failedTrackers?: string[] }>(`${BASE}/discovery/releases?${query}`, { signal });
+    return apiJson<ReleaseSearchResponse>(`${BASE}/discovery/releases?${query}`, { signal });
   },
-  grabMovieRelease: (releaseId: string, catalogId: string) =>
+  searchTorrents: (text: string, signal?: AbortSignal) => {
+    const query = new URLSearchParams({ q: text });
+    return apiJson<ReleaseSearchResponse>(`${BASE}/discovery/releases/search?${query}`, { signal });
+  },
+  grabRelease: (releaseId: string, catalogId: string) =>
     send(`/discovery/releases/${encodeURIComponent(releaseId)}/grab`, "POST", { catalogId }),
   getVpnStatus: () => apiJson<VpnStatus | null>(`${BASE}/vpn`),
   listVpnProfiles: () => apiJson<VpnProfiles | null>(`${BASE}/vpn/profiles`),

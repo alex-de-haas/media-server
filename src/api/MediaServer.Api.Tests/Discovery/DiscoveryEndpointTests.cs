@@ -39,9 +39,46 @@ public sealed class DiscoveryEndpointTests
         await using var app = builder.Build();
         app.MapDiscoveryEndpoints();
         var endpoints = ((IEndpointRouteBuilder)app).DataSources.SelectMany(s => s.Endpoints).ToArray();
-        Assert.Equal(2, endpoints.Length);
+        Assert.Equal(3, endpoints.Length);
         Assert.All(endpoints, endpoint => Assert.Contains(endpoint.Metadata.GetOrderedMetadata<IAuthorizeData>(),
             policy => policy.Policy == AppRoles.AdminPolicy));
+    }
+
+    [Fact]
+    public async Task Free_text_search_creates_a_selection_that_can_be_added_to_a_series_catalog()
+    {
+        var source = IContentSource.Imposter();
+        const string query = "Сериал S01E02 & friends";
+        source.SearchTextAsync(query, Arg<CancellationToken>.Any())
+            .Returns(Task.FromResult(new SourceSearchResult(true, [Release], [])));
+        source.ResolveAsync(Release, Arg<CancellationToken>.Any())
+            .Returns(Task.FromResult(new ReleasePayload("magnet:?xt=urn:btih:0000000000000000000000000000000000000001", null)));
+        var selections = new ReleaseSelections(TimeProvider.System);
+        Task<IResult> Search(string? text) => DiscoveryEndpoints.SearchText(text, source.Instance(), selections, default);
+        Assert.Equal(400, Assert.IsType<ProblemHttpResult>(await Search(null)).StatusCode);
+        Assert.Equal(400, Assert.IsType<ProblemHttpResult>(await Search("  ")).StatusCode);
+        Assert.Equal(400, Assert.IsType<ProblemHttpResult>(await Search(new string('x', 513))).StatusCode);
+        var response = Assert.IsType<Ok<SearchReleasesResponse>>(await Search($" {query} ")).Value!;
+        var activityId = Assert.Single(response.Releases).Id;
+        var movieId = Assert.Single(selections.Remember([Release])).Id;
+        Assert.NotEqual(movieId, activityId);
+        Assert.Same(selections.Find(movieId)!.GrabGate, selections.Find(activityId)!.GrabGate);
+        Assert.Equal(activityId, Assert.Single(Assert.IsType<Ok<SearchReleasesResponse>>(await Search(query)).Value!.Releases).Id);
+
+        using var harness = new PipelineTestHarness();
+        using var scope = harness.CreateScope();
+        var database = scope.ServiceProvider.GetRequiredService<MediaServerDbContext>();
+        var catalog = new Catalog { Name = "TV", Type = CatalogType.Series, Root = harness.Root };
+        database.Catalogs.Add(catalog);
+        await database.SaveChangesAsync();
+
+        Task<IResult> Grab(Guid id) => DiscoveryEndpoints.Grab(id, new(catalog.Id), source.Instance(), selections,
+            scope.ServiceProvider.GetRequiredService<CatalogService>(), scope.ServiceProvider.GetRequiredService<TorrentService>(), default);
+        Assert.Equal(400, Assert.IsType<ProblemHttpResult>(await Grab(movieId)).StatusCode);
+        var added = Assert.IsType<Created<GrabReleaseResponse>>(await Grab(activityId)).Value!;
+        var download = await database.Downloads.SingleAsync();
+        Assert.Equal((added.DownloadId, catalog.Id), (download.Id, download.CatalogId));
+        Assert.Equal(added, Assert.IsType<Ok<GrabReleaseResponse>>(await Grab(activityId)).Value);
     }
 
     [Fact]

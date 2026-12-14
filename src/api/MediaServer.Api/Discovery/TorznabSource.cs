@@ -12,6 +12,7 @@ namespace MediaServer.Api.Discovery;
 public interface IContentSource
 {
     Task<SourceSearchResult> SearchAsync(string title, int? year, int? tmdbId, string? imdbId, CancellationToken ct);
+    Task<SourceSearchResult> SearchTextAsync(string query, CancellationToken ct);
     Task<ReleasePayload> ResolveAsync(FoundRelease release, CancellationToken ct);
 }
 
@@ -62,17 +63,19 @@ internal sealed partial class TorznabSource(HttpClient http, Uri? endpoint, stri
             : url;
     }
 
-    public async Task<IReadOnlyList<FoundRelease>> SearchAsync(string title, int? year, int? tmdbId, string? imdbId, CancellationToken ct)
+    internal async Task<IReadOnlyList<FoundRelease>> SearchAsync(string title, int? year, int? tmdbId,
+        string? imdbId, CancellationToken ct, XElement? caps = null, bool textOnly = false)
     {
-        var caps = await QueryXmlAsync(new() { ["t"] = "caps" }, ct);
-        return await SearchAsync(caps, title, year, tmdbId, imdbId, ct);
-    }
-
-    internal async Task<IReadOnlyList<FoundRelease>> SearchAsync(XElement caps, string title, int? year,
-        int? tmdbId, string? imdbId, CancellationToken ct)
-    {
+        caps ??= await QueryXmlAsync(new() { ["t"] = "caps" }, ct);
         if (caps.Name.LocalName != "caps")
             throw new ContentSourceException("The Torznab source returned invalid capabilities.");
+
+        if (textOnly)
+        {
+            if (!Supports(caps.Element("searching")?.Element("search"), "q"))
+                throw new ContentSourceException("The Torznab source does not support text search.");
+            return await SearchFeedAsync(new() { ["t"] = "search", ["q"] = title, ["limit"] = SearchLimit(caps) }, ct);
+        }
 
         if (caps.Element("categories")?.Elements("category").Any(c => (string?)c.Attribute("id") == "2000") == true)
         {
@@ -89,9 +92,7 @@ internal sealed partial class TorznabSource(HttpClient http, Uri? endpoint, stri
         var searching = caps.Element("searching");
         var movie = searching?.Element("movie-search");
         var general = searching?.Element("search");
-        var query = new Dictionary<string, string?> { ["limit"] = MaxResults.ToString(CultureInfo.InvariantCulture) };
-        if (int.TryParse((string?)caps.Element("limits")?.Attribute("max"), out var max) && max > 0 && max < MaxResults)
-            query["limit"] = max.ToString(CultureInfo.InvariantCulture);
+        var query = new Dictionary<string, string?> { ["limit"] = SearchLimit(caps) };
         if (category != null)
             query["cat"] = category;
 
@@ -131,6 +132,10 @@ internal sealed partial class TorznabSource(HttpClient http, Uri? endpoint, stri
 
         return await SearchFeedAsync(query, ct);
     }
+
+    private static string SearchLimit(XElement caps) =>
+        (int.TryParse((string?)caps.Element("limits")?.Attribute("max"), out var max) && max > 0
+            ? Math.Min(max, MaxResults) : MaxResults).ToString(CultureInfo.InvariantCulture);
 
     private static bool Supports(XElement? mode, string parameter)
     {

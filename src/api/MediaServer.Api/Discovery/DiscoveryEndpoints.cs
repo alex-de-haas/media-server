@@ -15,6 +15,7 @@ internal static class DiscoveryEndpoints
     {
         var releases = routes.MapGroup("/api/discovery/releases").RequireAuthorization(AppRoles.AdminPolicy);
         releases.MapGet("/", Search);
+        releases.MapGet("/search", SearchText);
         releases.MapPost("/{id:guid}/grab", Grab).AddEndpointFilter<TorrentConflictFilter>();
     }
 
@@ -27,10 +28,27 @@ internal static class DiscoveryEndpoints
         if (imdbId is not null && (imdbId.Length > 32 || !imdbId.StartsWith("tt", StringComparison.Ordinal)
             || MovieIdentity.ImdbDigits(imdbId) is null))
             return Results.Problem("Supply an IMDb title ID such as tt0133093.", statusCode: 400);
+
+        return await SearchAsync(() => source.SearchAsync(title, year, tmdbId, imdbId, ct), selections, movieOnly: true);
+    }
+
+    internal static async Task<IResult> SearchText(string? q, IContentSource source, ReleaseSelections selections, CancellationToken ct)
+    {
+        q = q?.Trim();
+        if (string.IsNullOrEmpty(q) || q.Length > 512)
+            return Results.Problem("Enter a search query of up to 512 characters.", statusCode: 400);
+
+        return await SearchAsync(() => source.SearchTextAsync(q, ct), selections, movieOnly: false);
+    }
+
+    private static async Task<IResult> SearchAsync(Func<Task<SourceSearchResult>> search, ReleaseSelections selections,
+        bool movieOnly)
+    {
         try
         {
-            var matches = await source.SearchAsync(title, year, tmdbId, imdbId, ct);
-            return Results.Ok(new SearchReleasesResponse(matches.Configured, selections.Remember(matches.Releases), matches.FailedTrackers));
+            var matches = await search();
+            return Results.Ok(new SearchReleasesResponse(matches.Configured,
+                selections.Remember(matches.Releases, movieOnly), matches.FailedTrackers));
         }
         catch (ContentSourceException exception)
         {
@@ -55,11 +73,11 @@ internal static class DiscoveryEndpoints
                 return Results.Ok(new GrabReleaseResponse(previous.DownloadId));
             }
 
-            if (await CheckDestinationAsync(request.CatalogId, catalogs, ct) is { } invalid) return invalid;
+            if (await CheckDestinationAsync(request.CatalogId, selection.MovieOnly, catalogs, ct) is { } invalid) return invalid;
 
             var payload = await source.ResolveAsync(selection.Release, ct);
             // A catalog can go offline while the provider is serving its .torrent.
-            if (await CheckDestinationAsync(request.CatalogId, catalogs, ct) is { } unavailable) return unavailable;
+            if (await CheckDestinationAsync(request.CatalogId, selection.MovieOnly, catalogs, ct) is { } unavailable) return unavailable;
             var added = await torrents.AddAsync(new AddTorrentRequest(request.CatalogId, payload.Magnet, payload.TorrentFileBase64, null), ct);
             selection.Grabbed = (request.CatalogId, added.Id);
             return Results.Created($"/api/torrents/{added.Id}", new GrabReleaseResponse(added.Id));
@@ -78,11 +96,12 @@ internal static class DiscoveryEndpoints
         }
     }
 
-    private static async Task<IResult?> CheckDestinationAsync(Guid id, CatalogService catalogs, CancellationToken ct)
+    private static async Task<IResult?> CheckDestinationAsync(Guid id, bool movieOnly, CatalogService catalogs, CancellationToken ct)
     {
         var catalog = await catalogs.GetAsync(id, ct);
-        if (catalog is null || catalog.Type != CatalogType.Movie)
-            return Results.Problem("Choose a writable movie catalog for this release.", statusCode: 400);
+        if (catalog is null || (movieOnly && catalog.Type != CatalogType.Movie))
+            return Results.Problem(movieOnly ? "Choose a writable movie catalog for this release."
+                : "Choose a writable catalog for this release.", statusCode: 400);
         if (catalog.ReadOnly) throw new ReadOnlyCatalogException(catalog.Name);
         if (!catalog.Online || catalog.Unanchored)
             return Results.Problem("The selected catalog is offline or its mount is unavailable.", statusCode: 409);

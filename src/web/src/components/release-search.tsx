@@ -8,9 +8,10 @@ import { useSession } from "@/components/app-shell";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Field, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { formatBytes } from "@/lib/format";
-import { mediaServer, type ReleaseSearchMovie } from "@/lib/media-server";
+import { mediaServer, type Catalog, type ReleaseSearchMovie } from "@/lib/media-server";
 import { toast } from "@/lib/toast";
 import { errorMessage } from "@/lib/ui";
 
@@ -20,18 +21,30 @@ export function MovieReleaseSearch({ movie, catalogId }: { movie: ReleaseSearchM
   return <ReleaseDialog movie={movie} ownedCatalogId={catalogId} />;
 }
 
-function ReleaseDialog({ movie, ownedCatalogId }: { movie: ReleaseSearchMovie; ownedCatalogId?: string | null }) {
+export function TorrentSearch() {
+  const { role } = useSession();
+  if (role !== "admin") return null;
+  return <ReleaseDialog />;
+}
+
+function ReleaseDialog({ movie, ownedCatalogId }: { movie?: ReleaseSearchMovie; ownedCatalogId?: string | null }) {
   const [open, setOpen] = useState(false);
+  const [draft, setDraft] = useState("");
+  const [query, setQuery] = useState("");
   const [catalogId, setCatalogId] = useState<string | null>(null);
   const [releaseId, setReleaseId] = useState<string | null>(null);
   const catalogField = useId();
+  const queryField = useId();
   const releaseGroup = useId();
   const client = useQueryClient();
-  const { title, year, tmdbId, imdbId } = movie;
+  const label = movie ? "Find releases" : "Find torrents";
+  const catalogTypeLabel = movie ? "movie catalog" : "catalog";
+  const text = draft.trim();
+  const showSearch = !!movie || (!!query && text === query);
   const search = useQuery({
-    queryKey: ["movie-releases", title, year, tmdbId, imdbId],
-    queryFn: ({ signal }) => mediaServer.searchMovieReleases({ title, year, tmdbId, imdbId }, signal),
-    enabled: open,
+    queryKey: movie ? ["movie-releases", movie.title, movie.year, movie.tmdbId, movie.imdbId] : ["torrent-search", query],
+    queryFn: ({ signal }) => movie ? mediaServer.searchMovieReleases(movie, signal) : mediaServer.searchTorrents(query, signal),
+    enabled: open && (!!movie || !!query),
     staleTime: 0,
     retry: false,
     refetchOnWindowFocus: false,
@@ -41,17 +54,18 @@ function ReleaseDialog({ movie, ownedCatalogId }: { movie: ReleaseSearchMovie; o
   const catalogs = useQuery({
     queryKey: ["catalogs"],
     queryFn: mediaServer.listCatalogs,
-    enabled: open && releases.length > 0,
+    enabled: open && showSearch && releases.length > 0,
   });
   const destinations = (catalogs.data ?? []).filter(catalog =>
-    catalog.type === "Movie" && !catalog.readOnly && catalog.online && !catalog.unanchored &&
+    (!movie || catalog.type === "Movie") && !catalog.readOnly && catalog.online && !catalog.unanchored &&
     (!ownedCatalogId || ownedCatalogId === catalog.id),
   );
+  const catalogLabel = (catalog: Catalog) => movie ? catalog.name : `${catalog.name} (${catalog.type})`;
   const destination = destinations.find(catalog => catalog.id === catalogId) ??
     (destinations.length === 1 ? destinations[0] : undefined);
   const selected = releases.find(release => release.id === releaseId);
   const grab = useMutation({
-    mutationFn: ({ id, catalog }: { id: string; catalog: string }) => mediaServer.grabMovieRelease(id, catalog),
+    mutationFn: ({ id, catalog }: { id: string; catalog: string }) => mediaServer.grabRelease(id, catalog),
     onSuccess: () => {
       void client.invalidateQueries({ queryKey: ["downloads"] });
       void client.invalidateQueries({ queryKey: ["ingest"] });
@@ -66,10 +80,23 @@ function ReleaseDialog({ movie, ownedCatalogId }: { movie: ReleaseSearchMovie; o
     void search.refetch();
   }
 
+  function submitSearch() {
+    if (!text || grab.isPending) return;
+    if (text === query) {
+      if (!search.isFetching) refresh();
+      return;
+    }
+    setReleaseId(null);
+    grab.reset();
+    setQuery(text);
+  }
+
   return (
     <Dialog open={open} onOpenChange={next => {
       if (grab.isPending) return;
+      setQuery("");
       if (next) {
+        setDraft("");
         setReleaseId(null);
         setCatalogId(null);
         grab.reset();
@@ -77,17 +104,33 @@ function ReleaseDialog({ movie, ownedCatalogId }: { movie: ReleaseSearchMovie; o
       setOpen(next);
     }}>
       <DialogTrigger render={<Button variant="outline" size="sm" />}>
-        <Search aria-hidden /> Find releases
+        <Search aria-hidden /> {label}
       </DialogTrigger>
       <DialogContent className="max-h-[85dvh] sm:max-w-2xl">
         <DialogHeader>
-          <DialogTitle>Find releases</DialogTitle>
-          <DialogDescription>{title}{year != null && ` (${year})`}</DialogDescription>
+          <DialogTitle>{label}</DialogTitle>
+          {movie ? (
+            <DialogDescription>{movie.title}{movie.year != null && ` (${movie.year})`}</DialogDescription>
+          ) : (
+            <DialogDescription className="sr-only">Search enabled indexers for a torrent to download.</DialogDescription>
+          )}
         </DialogHeader>
-        {!search.isFetching && !search.isError && !!search.data?.failedTrackers?.length && (
+        {!movie && (
+          <form onSubmit={event => { event.preventDefault(); submitSearch(); }}>
+            <Field>
+              <FieldLabel htmlFor={queryField}>Search query</FieldLabel>
+              <div className="flex items-center gap-2">
+                <Input id={queryField} type="search" maxLength={512} value={draft}
+                  onChange={event => setDraft(event.target.value)} disabled={grab.isPending} />
+                <Button type="submit" disabled={!text || grab.isPending || (text === query && search.isFetching)}>Search</Button>
+              </div>
+            </Field>
+          </form>
+        )}
+        {showSearch && !search.isFetching && !search.isError && !!search.data?.failedTrackers?.length && (
           <p role="status" className="text-sm">Couldn’t search {search.data.failedTrackers.join(", ")}.</p>
         )}
-        {search.isFetching ? (
+        {!showSearch ? null : search.isFetching ? (
           <p role="status" className="text-muted-foreground text-sm">Searching for releases…</p>
         ) : search.isError ? (
           <div role="alert" className="space-y-2 text-sm">
@@ -102,12 +145,12 @@ function ReleaseDialog({ movie, ownedCatalogId }: { movie: ReleaseSearchMovie; o
         ) : !releases.length ? (
           <div className="space-y-2">
             <p role="status" className="text-muted-foreground text-sm">No releases found.</p>
-            <Button variant="outline" size="sm" onClick={refresh}>Search again</Button>
+            {movie && <Button variant="outline" size="sm" onClick={refresh}>Search again</Button>}
           </div>
         ) : (
           <>
             <fieldset className="min-h-0 overflow-y-auto rounded-md border" disabled={grab.isPending}>
-              <legend className="sr-only">Releases for {title}</legend>
+              <legend className="sr-only">Releases for {movie?.title ?? query}</legend>
               {releases.map(release => {
                 const radioId = `${releaseGroup}-${release.id}`;
                 const titleId = `${radioId}-title`;
@@ -148,24 +191,26 @@ function ReleaseDialog({ movie, ownedCatalogId }: { movie: ReleaseSearchMovie; o
               <div role="alert" className="text-sm">{errorMessage(catalogs.error)} <Button variant="link" onClick={() => void catalogs.refetch()}>Retry catalogs</Button></div>
             ) : destinations.length === 0 ? (
               <p className="text-muted-foreground text-sm">
-                {ownedCatalogId ? "This movie’s catalog is unavailable for downloads." : "An online, writable movie catalog is required for downloads."}
+                {ownedCatalogId
+                  ? "This movie’s catalog is unavailable for downloads."
+                  : `An online, writable ${catalogTypeLabel} is required for downloads.`}
               </p>
             ) : (
               <Field>
                 <FieldLabel htmlFor={catalogField}>Destination catalog</FieldLabel>
                 <Select value={destination?.id ?? null} onValueChange={setCatalogId}
-                  items={destinations.map(catalog => ({ value: catalog.id, label: catalog.name }))}
+                  items={destinations.map(catalog => ({ value: catalog.id, label: catalogLabel(catalog) }))}
                   disabled={grab.isPending || destinations.length === 1}>
-                  <SelectTrigger id={catalogField} className="w-full"><SelectValue placeholder="Choose a movie catalog…" /></SelectTrigger>
+                  <SelectTrigger id={catalogField} className="w-full"><SelectValue placeholder={`Choose a ${catalogTypeLabel}…`} /></SelectTrigger>
                   <SelectContent>
-                    {destinations.map(catalog => <SelectItem key={catalog.id} value={catalog.id}>{catalog.name}</SelectItem>)}
+                    {destinations.map(catalog => <SelectItem key={catalog.id} value={catalog.id}>{catalogLabel(catalog)}</SelectItem>)}
                   </SelectContent>
                 </Select>
               </Field>
             )}
             {grab.isError && <p role="alert" className="text-destructive text-sm">{errorMessage(grab.error)}</p>}
             <DialogFooter>
-              <Button variant="ghost" disabled={grab.isPending} onClick={refresh}>Search again</Button>
+              {movie && <Button variant="ghost" disabled={grab.isPending} onClick={refresh}>Search again</Button>}
               <Button disabled={!selected || !destination || grab.isPending} onClick={() => {
                 if (selected && destination && !grab.isPending) grab.mutate({ id: selected.id, catalog: destination.id });
               }}>{grab.isPending ? "Adding…" : "Add to downloads"}</Button>
