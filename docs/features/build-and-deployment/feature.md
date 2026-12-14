@@ -1,6 +1,6 @@
 ---
 created: 2026-06-15
-updated: 2026-11-20
+updated: 2026-12-14
 summary: How Media Server is developed under the dev profile and delivered as docker images through GitHub Actions.
 ---
 
@@ -103,31 +103,6 @@ ASP.NET Core OpenAPI 11 uses `Microsoft.OpenApi` 3.x. The API declares the
 dependency directly for its schema transformer, and Dependabot stays on the
 compatible 3.x line.
 
-### Pull request review
-
-`.github/workflows/claude-code-review.yml` runs the Claude Code `code-review` plugin
-once per pull request - when the PR is opened as a non-draft, or when a draft is marked
-ready for review - and posts its findings as inline comments. It is advisory: the check is
-not required, and it does not run on later pushes; a fresh review needs the PR converted
-back to draft and marked ready again. The job is skipped, not failed, for drafts, fork
-PRs, and bot-authored PRs such as Dependabot's, because GitHub withholds repository
-secrets from the latter two.
-
-It authenticates with the `CLAUDE_CODE_OAUTH_TOKEN` repository secret, a Claude
-subscription token, and posts through a Claude GitHub App token obtained via OIDC, so the
-workflow's own `GITHUB_TOKEN` stays read-only. The action refuses to run when the workflow
-file differs from the copy on `main`, so a PR that changes the workflow itself gets no
-review.
-
-In the action's agent mode Claude starts with no tools beyond those the workflow names
-in `--allowedTools`, and the plugin's frontmatter is not reliably applied to its
-subagents, so the workflow repeats the plugin's own `gh pr`, `gh issue` and `gh search`
-forms alongside the inline-comment tool. All of them are read-only except
-`gh pr comment`, which posts the summary when nothing is found; `gh api` is left out
-because it cannot be limited to GET and would write with the App token. The step also
-sets `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`, so the subagents run in the foreground
-and the session cannot end before they report.
-
 ## Manifest Update Discipline
 
 Keep stable across releases: app id, service keys (`api`, `web`), endpoint keys
@@ -148,6 +123,3 @@ ports/endpoints, settings, app data layout, UI navigation, and dependencies.
 
 Backend tests use xUnit and Imposter. CI must build both services and run the
 backend test suite. Image build and GHCR publish land with M4 (Docker delivery).
-The Claude review job runs only on eligible pull requests (non-draft, same-repository,
-human-authored) and is skipped rather than failed otherwise; it is advisory and not a
-required check.

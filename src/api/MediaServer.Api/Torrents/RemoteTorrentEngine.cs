@@ -111,22 +111,28 @@ public sealed class RemoteTorrentEngine : ITorrentEngine, IHostedService, IDispo
         using var cts = ControlCts(cancellationToken);
         using var response = await _http.PostAsJsonAsync("/downloads", request, Json, cts.Token);
 
-        // A re-add after a media-server restart hits a torrent the engine already has: treat 409 as
-        // success so resume is idempotent.
-        if (response.StatusCode == HttpStatusCode.Conflict)
-        {
-            var existing = LocalTorrentInspector.Inspect(source);
-            SeedInitial(existing);
-            await RefreshRegisteredFilesAsync(existing.InfoHash, cts.Token);
-            return existing;
-        }
-
         // Surface the engine's own error (e.g. an unknown mountLabel — a downloads mount whose host path /
         // label the operator hasn't bound to match this catalog root) instead of a bare status code, so the
         // operator gets an actionable message rather than a silent off-mount download.
         if (!response.IsSuccessStatusCode)
         {
-            var detail = await ReadEngineErrorAsync(response, cts.Token);
+            var error = await ReadErrorBodyAsync(response, cts.Token);
+            // Legacy engines use the same 409 for a duplicate and for a full roster. Even an
+            // explicit duplicate can be an in-flight add that never finishes registering.
+            if (response.StatusCode == HttpStatusCode.Conflict && error?.Code is null or "duplicate")
+            {
+                var existing = LocalTorrentInspector.Inspect(source);
+                using var check = await _http.GetAsync($"/downloads/{existing.InfoHash}", cts.Token);
+                if (check.IsSuccessStatusCode &&
+                    await check.Content.ReadFromJsonAsync<TorrentSnapshot>(Json, cts.Token) is { } registered &&
+                    string.Equals(registered.InfoHash, existing.InfoHash, StringComparison.OrdinalIgnoreCase))
+                {
+                    _snapshots.TryAdd(existing.InfoHash, registered);
+                    await RefreshRegisteredFilesAsync(existing.InfoHash, cts.Token);
+                    return existing;
+                }
+            }
+            var detail = error?.Error;
             throw new InvalidOperationException(detail is null
                 ? $"torrent-engine rejected the download ({(int)response.StatusCode})."
                 : $"torrent-engine rejected the download: {detail}");
@@ -140,12 +146,15 @@ public sealed class RemoteTorrentEngine : ITorrentEngine, IHostedService, IDispo
     }
 
     // Best-effort read of the engine's `{ "error": "..." }` body on a non-success response.
-    private static async Task<string?> ReadEngineErrorAsync(HttpResponseMessage response, CancellationToken cancellationToken)
+    private static async Task<string?> ReadEngineErrorAsync(HttpResponseMessage response, CancellationToken cancellationToken) =>
+        (await ReadErrorBodyAsync(response, cancellationToken))?.Error;
+
+    private static async Task<EngineError?> ReadErrorBodyAsync(HttpResponseMessage response, CancellationToken cancellationToken)
     {
         try
         {
             var body = await response.Content.ReadFromJsonAsync<EngineError>(Json, cancellationToken);
-            return string.IsNullOrWhiteSpace(body?.Error) ? null : body.Error;
+            return body is not null && string.IsNullOrWhiteSpace(body.Error) ? body with { Error = null } : body;
         }
         catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
@@ -323,7 +332,7 @@ public sealed class RemoteTorrentEngine : ITorrentEngine, IHostedService, IDispo
                     }
                 }
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
                 return;
             }
@@ -520,7 +529,7 @@ public sealed class RemoteTorrentEngine : ITorrentEngine, IHostedService, IDispo
     private sealed record AddDownloadRequest(
         string? Magnet, string? TorrentBase64, string? MountLabel, string? SavePath, bool AutoStart);
 
-    private sealed record EngineError(string? Error);
+    private sealed record EngineError(string? Error, string? Code = null);
 
     private sealed record RemoteEvent(
         string Type, string InfoHash, TorrentSnapshot? Snapshot, VpnStatus? Vpn, DhtStatus? Dht);

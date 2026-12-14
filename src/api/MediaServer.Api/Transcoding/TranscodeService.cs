@@ -257,6 +257,8 @@ public sealed partial class TranscodeService(
                 return false;
             }
 
+            if (job.ImportDueAt is not null)
+                throw new LibraryFileBusyException("The engine has finished. Wait for the library import to complete.");
             if (job.OutputMountLabel is not null)
             {
                 job.CancellationRequested = true;
@@ -272,6 +274,13 @@ public sealed partial class TranscodeService(
         await engine.CancelAsync(job.EngineJobId, cancellationToken);
         if ((job.Kind == TranscodeJobKind.Join || job.Kind == TranscodeJobKind.Bluray)) return true;
 
+        // The engine response can arrive after the coordinator scheduled or committed an import.
+        // Use the same gate as reconciliation, but never hold it across the network call.
+        using var mutation = await LibraryFileMutation.EnterAsync(cancellationToken);
+        await database.Entry(job).ReloadAsync(cancellationToken);
+        if (database.Entry(job).State == EntityState.Detached) return false;
+        if (job.ImportDueAt is not null)
+            throw new LibraryFileBusyException("The engine has finished. Wait for the library import to complete.");
         if (job.State is TranscodeJobState.Queued or TranscodeJobState.Running)
         {
             job.State = TranscodeJobState.Cancelled;
@@ -293,6 +302,8 @@ public sealed partial class TranscodeService(
                 return false;
             }
 
+            if (job.ImportDueAt is not null)
+                throw new LibraryFileBusyException("Wait for the library import to complete before removing this job.");
             if (job.OutputMountLabel is not null)
             {
                 if (job.State is TranscodeJobState.Queued or TranscodeJobState.Running)

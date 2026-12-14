@@ -31,7 +31,7 @@ public sealed class ExtractOutputImporter(
     /// dedups on the source and path, exactly as placing a companion does.
     /// </para>
     /// </summary>
-    public async Task<bool> ImportAsync(TranscodeJob job, CancellationToken cancellationToken)
+    public async Task<bool> ImportAsync(TranscodeJob job, CancellationToken cancellationToken, bool deferSave = false)
     {
         var catalog = await database.Catalogs.FirstOrDefaultAsync(candidate => candidate.Id == job.CatalogId, cancellationToken);
         if (catalog is null)
@@ -78,7 +78,7 @@ public sealed class ExtractOutputImporter(
 
             database.MediaStreams.Add(new MediaStream
             {
-                Id = Guid.NewGuid(),
+                Id = output.Id, // Stable across retries, even for a multi-track extraction.
                 MediaSourceId = job.MediaSourceId,
                 StreamType = output.StreamType,
                 Index = nextIndex++,
@@ -101,7 +101,7 @@ public sealed class ExtractOutputImporter(
             imported++;
         }
 
-        if (imported > 0)
+        if (imported > 0 && !deferSave)
         {
             await database.SaveChangesAsync(cancellationToken);
             logger.LogInformation(

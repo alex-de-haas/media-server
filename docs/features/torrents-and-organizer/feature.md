@@ -1,6 +1,6 @@
 ---
 created: 2026-06-15
-updated: 2026-10-05
+updated: 2026-12-14
 summary: Torrents download through the external torrent-engine app and each file runs through one ingest pipeline into the catalog.
 ---
 
@@ -19,6 +19,10 @@ path to the generic Torrent Engine. Import and seed retention are independent:
 retained torrents keep the original tree and publish independent library copies;
 other torrents are stopped and removed from the engine before files are moved.
 There are no hardlinks and no separate Torrent Engine UI or ownership API.
+
+An add rejected with HTTP 409 for capacity stays an error. On a duplicate
+or a legacy 409 without a reason code, Media Server reads the registered hash
+from the engine before accepting the add and updating its cache.
 
 ## On-Disk Layout
 
@@ -51,6 +55,10 @@ its own container. Media Server drives it over the app's HTTP control API + SSE
 stream through `RemoteTorrentEngine` (the `ITorrentEngine` abstraction), discovered
 via the injected `HOSTY_DEPENDENCY_TORRENT_ENGINE_URL`. See
 [Torrent Engine](https://github.com/alex-de-haas/torrent-engine).
+
+If the engine closes the event stream, the connection fails or the transport cancels
+the request, Media Server retries after two seconds. Stopping Media Server interrupts
+both the active request and the retry delay.
 
 Engine capabilities (driven through `ITorrentEngine`):
 
@@ -475,6 +483,9 @@ interruption/recovery and copied-file playback checks are tracked in [the plan](
 
 ## Testing Expectations
 
+- Verify both typed and legacy conflicts. Only a confirmed matching download
+  can resume without creating another entry.
+
 Backend tests should use xUnit. Required coverage:
 
 - Add from magnet links and `.torrent` files with a chosen catalog; download lands
@@ -519,6 +530,9 @@ Backend tests should use xUnit. Required coverage:
 - `dhtStatusChanged` publishes camelCase JSON carrying MonoTorrent's own state value.
 - VPN status fan-out: the profile trio (`profile`, `pendingProfile`, `lastError`)
   counts as a change; `checkedAt` alone does not.
+- Check that a cancelled HTTP request, a connection error and an end-of-stream each
+  lead to one new subscription that delivers the next event. Stop during a pending
+  request or the retry delay and verify that no new subscription opens.
 - `RemoteTorrentEngine` against a stubbed engine: `/vpn/profiles` parses, a bare
   `404` from an older engine reads as `null`, `PUT /vpn/profile` sends `{ id }` and
   relays the engine's own message on refusal (a bare `404` explains the version gap).

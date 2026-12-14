@@ -23,7 +23,7 @@ public sealed class TranscodeOutputImporter(
     /// <summary>Probes the job's output and attaches it as a new version of the job's item. Returns false when the
     /// output file is missing on disk (the caller should mark the job failed). Idempotent: a second call for
     /// the same output is a no-op.</summary>
-    public async Task<bool> ImportAsync(TranscodeJob job, CancellationToken cancellationToken)
+    public async Task<bool> ImportAsync(TranscodeJob job, CancellationToken cancellationToken, bool deferSave = false)
     {
         if (job.OutputMountLabel is not null)
         {
@@ -76,7 +76,8 @@ public sealed class TranscodeOutputImporter(
         }
         var source = new MediaSource
         {
-            Id = Guid.NewGuid(),
+            // A retry of a library conversion must have the same database identity.
+            Id = job.Kind == TranscodeJobKind.Convert ? job.Id : Guid.NewGuid(),
             MediaItemId = job.MediaItemId,
             SourceFileId = null,
             VersionName = VersionLabel(job, result),
@@ -119,6 +120,8 @@ public sealed class TranscodeOutputImporter(
             });
         }
 
+        // The coordinator saves ordinary conversions in the same commit as their job status.
+        if (deferSave) return true;
         try { await database.SaveChangesAsync(cancellationToken); }
         catch
         {

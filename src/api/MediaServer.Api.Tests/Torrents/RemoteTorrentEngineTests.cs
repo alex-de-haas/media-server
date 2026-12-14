@@ -158,9 +158,10 @@ public sealed class RemoteTorrentEngineTests
             NullLogger<RemoteTorrentEngine>.Instance);
 
     [Theory]
-    [InlineData(HttpStatusCode.Created)]
-    [InlineData(HttpStatusCode.Conflict)]
-    public async Task AddAsync_UsesRegisteredFilePathsAndNotifiesConsumers(HttpStatusCode status)
+    [InlineData(HttpStatusCode.Created, null)]
+    [InlineData(HttpStatusCode.Conflict, "duplicate")]
+    [InlineData(HttpStatusCode.Conflict, null)]
+    public async Task AddAsync_UsesRegisteredFilePathsAndNotifiesConsumers(HttpStatusCode status, string? code)
     {
         const string hash = "0123456789012345678901234567890123456789";
         var handler = new StubHandler(HttpStatusCode.OK,
@@ -169,6 +170,14 @@ public sealed class RemoteTorrentEngineTests
         {
             Content = new StringContent("""{"infoHash":"0123456789012345678901234567890123456789","name":"Movie.avi","totalSize":2164832256,"hasMetadata":true,"files":[{"index":0,"relativePath":"Movie.avi/Movie.avi","length":2164832256}]}""", Encoding.UTF8, "application/json"),
         });
+        if (status == HttpStatusCode.Conflict)
+        {
+            handler.Responses.Peek().Content = System.Net.Http.Json.JsonContent.Create(new { error = "Duplicate", code });
+            handler.Responses.Enqueue(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = System.Net.Http.Json.JsonContent.Create(new { infoHash = hash, engineState = "Seeding" }),
+            });
+        }
         using var engine = Engine(handler);
         IReadOnlyList<TorrentFileInfo>? notifiedFiles = null;
         engine.MetadataReceived += (_, id) => notifiedFiles = engine.GetFiles(id);
@@ -177,8 +186,31 @@ public sealed class RemoteTorrentEngineTests
             Path.Combine(Path.GetTempPath(), ".incoming", "test"), true, CancellationToken.None);
 
         Assert.Equal($"/downloads/{hash}/files", handler.Request!.RequestUri!.AbsolutePath);
+        if (status == HttpStatusCode.Conflict) Assert.Equal("Seeding", engine.GetSnapshot(hash)!.EngineState);
         Assert.Equal("Movie.avi", Assert.Single(engine.GetFiles(hash)).RelativePath);
         Assert.Equal("Movie.avi", Assert.Single(Assert.IsAssignableFrom<IReadOnlyList<TorrentFileInfo>>(notifiedFiles)).RelativePath);
+    }
+
+    [Theory]
+    [InlineData("limit_reached", HttpStatusCode.OK)]
+    [InlineData("duplicate", HttpStatusCode.NotFound)]
+    [InlineData(null, HttpStatusCode.NotFound)]
+    [InlineData(null, HttpStatusCode.OK)]
+    public async Task AddAsync_DoesNotCacheARejectedOrUnconfirmedAdd(string? code, HttpStatusCode check)
+    {
+        const string hash = "0123456789012345678901234567890123456789";
+        var handler = new StubHandler(check, """{"infoHash":"different","engineState":"Downloading"}""");
+        handler.Responses.Enqueue(new HttpResponseMessage(HttpStatusCode.Conflict)
+        {
+            Content = System.Net.Http.Json.JsonContent.Create(new { error = "Add rejected", code }),
+        });
+        using var engine = Engine(handler);
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            engine.AddAsync(new TorrentSource.Magnet($"magnet:?xt=urn:btih:{hash}"),
+                Path.Combine(Path.GetTempPath(), ".incoming", "test"), true, default));
+        Assert.Contains("Add rejected", error.Message);
+        Assert.Equal(code == "limit_reached" ? "/downloads" : $"/downloads/{hash}", handler.Request!.RequestUri!.AbsolutePath);
+        Assert.Empty(engine.GetAllSnapshots());
     }
 
     [Fact]
