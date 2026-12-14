@@ -6,15 +6,22 @@ namespace MediaServer.Api.Discovery;
 internal sealed class ConfiguredContentSource(JackettClient jackett, JackettSettingsService settings,
     IConfiguration configuration) : IContentSource
 {
-    public async Task<SourceSearchResult> SearchAsync(string title, int? year, int? tmdbId, string? imdbId, CancellationToken ct)
+    public Task<SourceSearchResult> SearchAsync(string title, int? year, int? tmdbId, string? imdbId, CancellationToken ct)
+        => SearchAsync(title, year, tmdbId, imdbId, ct, textOnly: false);
+
+    public Task<SourceSearchResult> SearchTextAsync(string query, CancellationToken ct)
+        => SearchAsync(query, null, null, null, ct, textOnly: true);
+
+    private async Task<SourceSearchResult> SearchAsync(string title, int? year, int? tmdbId, string? imdbId,
+        CancellationToken ct, bool textOnly)
     {
         var connection = await ReadConnectionAsync(ct);
         if (connection != null)
-            return await jackett.SearchAsync(connection, title, year, tmdbId, imdbId, ct);
+            return await jackett.SearchAsync(connection, title, year, tmdbId, imdbId, ct, textOnly);
 
         var legacy = jackett.LegacySource(configuration);
         return legacy.IsConfigured
-            ? new(true, await legacy.SearchAsync(title, year, tmdbId, imdbId, ct), [])
+            ? new(true, await legacy.SearchAsync(title, year, tmdbId, imdbId, ct, textOnly: textOnly), [])
             : new(false, [], []);
     }
 

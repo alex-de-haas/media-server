@@ -87,8 +87,10 @@ public sealed class JackettClientTests
             jackett.SearchAsync(selected with { SelectedIds = ["broken"] }, "Movie", null, null, null, default));
     }
 
-    [Fact]
-    public async Task Switching_from_legacy_to_named_trackers_applies_to_search_and_download()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Switching_from_legacy_to_named_trackers_applies_to_search_and_download(bool textOnly)
     {
         using var harness = new PipelineTestHarness();
         using var scope = harness.CreateScope();
@@ -105,7 +107,10 @@ public sealed class JackettClientTests
         secrets.SetSecretAsync(Arg<string>.Any(), All.ApiKey, Arg<CancellationToken>.Any()).Returns(Task.CompletedTask);
         var settings = new JackettSettingsService(db, secrets.Instance(), jackett, config, NullLogger<JackettSettingsService>.Instance);
         var source = new ConfiguredContentSource(jackett, settings, config);
-        Task<SourceSearchResult> Search() => source.SearchAsync("Movie", null, null, null, default);
+        const string query = "Titles & extras";
+        Task<SourceSearchResult> Search() => textOnly
+            ? source.SearchTextAsync(query, default)
+            : source.SearchAsync(query, null, null, null, default);
         var legacy = Assert.Single((await Search()).Releases);
         Assert.All(fixture.Requests, uri => Assert.Equal("/legacy/api.php", uri.AbsolutePath));
         await settings.SaveAsync(new(All.BaseUrl.AbsoluteUri, All.ApiKey, true, []), default);
@@ -114,9 +119,20 @@ public sealed class JackettClientTests
 
         await settings.SaveAsync(new(All.BaseUrl.AbsoluteUri, null, false, ["archive"]), default);
         var selections = new ReleaseSelections(TimeProvider.System);
-        var response = await DiscoveryEndpoints.Search("Movie", null, null, null, source, selections, default);
+        var response = textOnly
+            ? await DiscoveryEndpoints.SearchText(query, source, selections, default)
+            : await DiscoveryEndpoints.Search(query, null, null, null, source, selections, default);
         var release = Assert.Single(Assert.IsType<Ok<SearchReleasesResponse>>(response).Value!.Releases);
         Assert.Equal("Film Archive", release.Source);
+        if (textOnly)
+        {
+            Assert.All(fixture.Requests.Select(uri => QueryHelpers.ParseQuery(uri.Query)).Where(args => args["t"] == "search"),
+                args =>
+                {
+                    Assert.Equal(query, args["q"].ToString());
+                    Assert.False(args.ContainsKey("cat"));
+                });
+        }
 
         var catalog = new Catalog { Name = "Movies", Type = CatalogType.Movie, Root = harness.Root };
         db.Catalogs.Add(catalog);

@@ -1,11 +1,11 @@
 ---
 created: 2026-12-07
-updated: 2026-12-09
-summary: Administrators search Jackett trackers or an existing Torznab feed from a movie and send a selected release to a writable movie catalog.
+updated: 2026-12-14
+summary: Administrators search Jackett trackers or an existing Torznab feed from Activity or a movie and send a selected release to a writable catalog.
 components: [src/api, src/web]
 ---
 
-# Torznab Movie Search
+# Torznab Release Search
 
 ## Connect a source
 
@@ -34,6 +34,10 @@ applies to the next search with the same Media Server URL.
 See the [Jackett API documentation](https://github.com/Jackett/Jackett#filter-indexers).
 
 ## Find and add a release
+
+On **Activity**, use **Find torrents** next to **Add torrent** to enter a search query.
+The server runs a text search across the enabled trackers without a category filter.
+Select a result and an online, writable movie, series, or anime catalog to add it to downloads.
 
 Administrators can use **Find releases** on a movie detail page or in a movie preview
 opened from discovery, the calendar or search. The server reads the indexer's capabilities,
@@ -65,3 +69,4 @@ magnet or another URL on that origin. Searching again refreshes expired results.
 - Test result expiry, restricted download links, invalid catalogs, and handing a validated selection to torrent intake.
 - Verify that a tracker page opens in a new tab without changing the selected release and that releases without a page remain selectable.
 - Exercise the movie detail and preview actions, unavailable sources, an empty result set and manual selection.
+- Verify that Activity searches the entered text without a movie category, accepts a series or anime destination, and restricts search to administrators.
