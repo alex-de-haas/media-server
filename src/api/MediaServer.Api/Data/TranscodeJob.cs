@@ -38,6 +38,9 @@ public sealed class TranscodeJob
     public string? SecondInputPath { get; set; }
     public double? ExpectedDurationSeconds { get; set; }
     public bool OutputImported { get; set; }
+    /// <summary>A pending library import. The engine is finished, but the job stays active until import commits.</summary>
+    public DateTimeOffset? ImportDueAt { get; set; }
+    public int ImportFailures { get; set; }
     public bool CancellationRequested { get; set; }
     public DateTimeOffset? LastSubmissionAt { get; set; }
 

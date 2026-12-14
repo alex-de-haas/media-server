@@ -1,6 +1,6 @@
 ---
 created: 2026-06-15
-updated: 2026-10-05
+updated: 2026-12-14
 summary: Torrents download through the external torrent-engine app and each file runs through one ingest pipeline into the catalog.
 ---
 
@@ -19,6 +19,10 @@ path to the generic Torrent Engine. Import and seed retention are independent:
 retained torrents keep the original tree and publish independent library copies;
 other torrents are stopped and removed from the engine before files are moved.
 There are no hardlinks and no separate Torrent Engine UI or ownership API.
+
+An add rejected with HTTP 409 for capacity stays an error. On a duplicate
+or a legacy 409 without a reason code, Media Server reads the registered hash
+from the engine before accepting the add and updating its cache.
 
 ## On-Disk Layout
 
@@ -474,6 +478,9 @@ torrent original and preserves the library file. Remaining Windows/Docker fixtur
 interruption/recovery and copied-file playback checks are tracked in [the plan](plan.md).
 
 ## Testing Expectations
+
+- Verify both typed and legacy conflicts. Only a confirmed matching download
+  can resume without creating another entry.
 
 Backend tests should use xUnit. Required coverage:
 

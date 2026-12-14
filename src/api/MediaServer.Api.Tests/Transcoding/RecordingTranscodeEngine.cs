@@ -27,7 +27,9 @@ internal sealed class RecordingTranscodeEngine : ITranscodeEngine
 
     public Task RemoveAsync(string jobId, bool deleteOutput, CancellationToken cancellationToken) => Task.CompletedTask;
 
-    public JobSnapshot? GetSnapshot(string jobId) => null;
+    public Func<string, JobSnapshot?>? ReadSnapshot { get; set; }
+    public JobSnapshot? GetSnapshot(string jobId) => ReadSnapshot?.Invoke(jobId);
+    public void NotifyCompletion(string jobId) => JobCompleted?.Invoke(this, jobId);
 
     public IReadOnlyList<JobSnapshot> GetAllSnapshots() => [];
 
