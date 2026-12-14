@@ -56,6 +56,10 @@ stream through `RemoteTorrentEngine` (the `ITorrentEngine` abstraction), discove
 via the injected `HOSTY_DEPENDENCY_TORRENT_ENGINE_URL`. See
 [Torrent Engine](https://github.com/alex-de-haas/torrent-engine).
 
+If the engine closes the event stream, the connection fails or the transport cancels
+the request, Media Server retries after two seconds. Stopping Media Server interrupts
+both the active request and the retry delay.
+
 Engine capabilities (driven through `ITorrentEngine`):
 
 - Magnet links and `.torrent` files.
@@ -526,6 +530,9 @@ Backend tests should use xUnit. Required coverage:
 - `dhtStatusChanged` publishes camelCase JSON carrying MonoTorrent's own state value.
 - VPN status fan-out: the profile trio (`profile`, `pendingProfile`, `lastError`)
   counts as a change; `checkedAt` alone does not.
+- Check that a cancelled HTTP request, a connection error and an end-of-stream each
+  lead to one new subscription that delivers the next event. Stop during a pending
+  request or the retry delay and verify that no new subscription opens.
 - `RemoteTorrentEngine` against a stubbed engine: `/vpn/profiles` parses, a bare
   `404` from an older engine reads as `null`, `PUT /vpn/profile` sends `{ id }` and
   relays the engine's own message on refusal (a bare `404` explains the version gap).

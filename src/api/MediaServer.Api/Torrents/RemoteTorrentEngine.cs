@@ -332,7 +332,7 @@ public sealed class RemoteTorrentEngine : ITorrentEngine, IHostedService, IDispo
                     }
                 }
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
                 return;
             }
