@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { hostyServerEnv } from "@/lib/hosty";
+import { injectInternalTraceHeaders } from "@/lib/internal-trace-headers";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -16,6 +17,7 @@ export async function GET(request: NextRequest, context: { params: Promise<{ id:
     const value = request.headers.get(name);
     if (value) headers.set(name, value);
   }
+  injectInternalTraceHeaders(headers);
   const upstream = await fetch(`${hostyServerEnv().apiUrl}/api/transcode/${encodeURIComponent(id)}/download?token=${encodeURIComponent(token)}`, {
     headers, cache: "no-store", redirect: "manual", signal: request.signal,
   });

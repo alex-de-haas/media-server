@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { hostyServerEnv } from "@/lib/hosty";
+import { injectInternalTraceHeaders } from "@/lib/internal-trace-headers";
 import { readIdentityToken } from "@/lib/host-auth";
 import { ManagementRequestDiagnostics, managementRequestIdHeader } from "@/lib/management-request-diagnostics";
 
@@ -53,6 +54,7 @@ async function forward(request: NextRequest, path: string[], diagnostics: Manage
   headers.set("authorization", `Bearer ${token}`);
   if (diagnostics) headers.set(managementRequestIdHeader, diagnostics.requestId);
 
+  injectInternalTraceHeaders(headers);
   const hasBody = request.method !== "GET" && request.method !== "HEAD";
   const init: RequestInit & { duplex?: "half" } = {
     method: request.method,

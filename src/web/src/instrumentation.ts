@@ -11,12 +11,6 @@ export async function register(): Promise<void> {
   if (process.env.NEXT_RUNTIME !== "nodejs") return;
   if (!process.env.OTEL_EXPORTER_OTLP_ENDPOINT) return;
 
-  // Traces (and metrics) over OTLP. @vercel/otel reads OTEL_EXPORTER_OTLP_ENDPOINT / _PROTOCOL and the
-  // OTEL_RESOURCE_ATTRIBUTES / sampler env automatically — no exporter config to keep in sync.
-  const { registerOTel } = await import("@vercel/otel");
-  registerOTel({ serviceName: process.env.OTEL_SERVICE_NAME ?? "media-server-web" });
-
-  // OTLP logs: structured records (with trace_id/span_id correlation) bridged from console.* calls.
-  const { setupOtlpLogs } = await import("./otel-logs");
-  setupOtlpLogs();
+  const { setupNodeTelemetry } = await import("./otel-node");
+  setupNodeTelemetry();
 }

@@ -1,6 +1,6 @@
 ---
 created: 2026-06-15
-updated: 2026-11-21
+updated: 2026-12-15
 summary: The Hosty manifest, runtime profiles, environment, identity, user directory and backups of Media Server.
 ---
 
@@ -400,6 +400,14 @@ servers can validate UI and business logic only. `apps open` carries no user
 credential and has no `--user` option; normal Core browser login selects the user.
 `apps identity --user` remains a diagnostic helper for direct API probes, not the
 browser sign-in flow.
+
+## Web observability
+
+The Next.js Node runtime registers OpenTelemetry only when Hosty supplies the
+OTLP endpoint. Its SDK uses the environment for trace exports and
+for resource attribution, including `hosty.app.id`. The console bridge keeps
+stdout and stderr intact and exports structured logs with the active span
+context. Without the endpoint the app does not set up telemetry.
 
 ## Testing Expectations
 
