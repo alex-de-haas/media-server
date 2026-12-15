@@ -4,6 +4,8 @@
 allowBuilds:
   sharp: true
   unrs-resolver: true
+  # The OTLP exporters only use the published protobuf runtime; no postinstall is needed.
+  protobufjs: false
 minimumReleaseAgeExclude:
   # First-party Hosty SDK: our own releases, no quarantine window needed.
   - "@hosty-sdk/*"
