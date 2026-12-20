@@ -86,6 +86,9 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `GET /native/v1/items/{id}/episodes`.
     /// - Remark: Generated from `#/paths//native/v1/items/{id}/episodes/get(getNativeEpisodes)`.
     func getNativeEpisodes(_ input: Operations.GetNativeEpisodes.Input) async throws -> Operations.GetNativeEpisodes.Output
+    /// - Remark: HTTP `POST /native/v1/playback/ask`.
+    /// - Remark: Generated from `#/paths//native/v1/playback/ask/post(askAboutPlayback)`.
+    func askAboutPlayback(_ input: Operations.AskAboutPlayback.Input) async throws -> Operations.AskAboutPlayback.Output
     /// - Remark: HTTP `GET /native/v1/items/{id}`.
     /// - Remark: Generated from `#/paths//native/v1/items/{id}/get`.
     func getNativeV1ItemsId(_ input: Operations.GetNativeV1ItemsId.Input) async throws -> Operations.GetNativeV1ItemsId.Output
@@ -352,6 +355,17 @@ extension APIProtocol {
             path: path,
             query: query,
             headers: headers
+        ))
+    }
+    /// - Remark: HTTP `POST /native/v1/playback/ask`.
+    /// - Remark: Generated from `#/paths//native/v1/playback/ask/post(askAboutPlayback)`.
+    public func askAboutPlayback(
+        headers: Operations.AskAboutPlayback.Input.Headers = .init(),
+        body: Operations.AskAboutPlayback.Input.Body
+    ) async throws -> Operations.AskAboutPlayback.Output {
+        try await askAboutPlayback(Operations.AskAboutPlayback.Input(
+            headers: headers,
+            body: body
         ))
     }
     /// - Remark: HTTP `GET /native/v1/items/{id}`.
@@ -1930,21 +1944,27 @@ public enum Components {
             public var itemId: Swift.String
             /// - Remark: Generated from `#/components/schemas/NativePlaybackResolutionResponse/sources`.
             public var sources: [Components.Schemas.NativePlaybackResolution]
+            /// - Remark: Generated from `#/components/schemas/NativePlaybackResolutionResponse/canAsk`.
+            public var canAsk: Swift.Bool?
             /// Creates a new `NativePlaybackResolutionResponse`.
             ///
             /// - Parameters:
             ///   - itemId:
             ///   - sources:
+            ///   - canAsk:
             public init(
                 itemId: Swift.String,
-                sources: [Components.Schemas.NativePlaybackResolution]
+                sources: [Components.Schemas.NativePlaybackResolution],
+                canAsk: Swift.Bool? = nil
             ) {
                 self.itemId = itemId
                 self.sources = sources
+                self.canAsk = canAsk
             }
             public enum CodingKeys: String, CodingKey {
                 case itemId
                 case sources
+                case canAsk
             }
         }
         /// - Remark: Generated from `#/components/schemas/NativePlaybackResolveRequest`.
@@ -2941,6 +2961,82 @@ public enum Components {
                 case userRating
                 case itemId
                 case lastWatchedAt
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/ViewingAnswer`.
+        public struct ViewingAnswer: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/ViewingAnswer/answer`.
+            public var answer: Swift.String
+            /// - Remark: Generated from `#/components/schemas/ViewingAnswer/sources`.
+            public var sources: [Swift.String]
+            /// Creates a new `ViewingAnswer`.
+            ///
+            /// - Parameters:
+            ///   - answer:
+            ///   - sources:
+            public init(
+                answer: Swift.String,
+                sources: [Swift.String]
+            ) {
+                self.answer = answer
+                self.sources = sources
+            }
+            public enum CodingKeys: String, CodingKey {
+                case answer
+                case sources
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/ViewingQuestion`.
+        public struct ViewingQuestion: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/ViewingQuestion/itemId`.
+            public var itemId: Swift.String
+            /// - Remark: Generated from `#/components/schemas/ViewingQuestion/mediaSourceId`.
+            public var mediaSourceId: Swift.String
+            /// - Remark: Generated from `#/components/schemas/ViewingQuestion/positionTicks`.
+            public var positionTicks: Swift.Int64
+            /// - Remark: Generated from `#/components/schemas/ViewingQuestion/question`.
+            public var question: Swift.String
+            /// - Remark: Generated from `#/components/schemas/ViewingQuestion/subtitleStreamId`.
+            public var subtitleStreamId: Swift.String?
+            /// - Remark: Generated from `#/components/schemas/ViewingQuestion/previousQuestion`.
+            public var previousQuestion: Swift.String?
+            /// - Remark: Generated from `#/components/schemas/ViewingQuestion/previousAnswer`.
+            public var previousAnswer: Swift.String?
+            /// Creates a new `ViewingQuestion`.
+            ///
+            /// - Parameters:
+            ///   - itemId:
+            ///   - mediaSourceId:
+            ///   - positionTicks:
+            ///   - question:
+            ///   - subtitleStreamId:
+            ///   - previousQuestion:
+            ///   - previousAnswer:
+            public init(
+                itemId: Swift.String,
+                mediaSourceId: Swift.String,
+                positionTicks: Swift.Int64,
+                question: Swift.String,
+                subtitleStreamId: Swift.String? = nil,
+                previousQuestion: Swift.String? = nil,
+                previousAnswer: Swift.String? = nil
+            ) {
+                self.itemId = itemId
+                self.mediaSourceId = mediaSourceId
+                self.positionTicks = positionTicks
+                self.question = question
+                self.subtitleStreamId = subtitleStreamId
+                self.previousQuestion = previousQuestion
+                self.previousAnswer = previousAnswer
+            }
+            public enum CodingKeys: String, CodingKey {
+                case itemId
+                case mediaSourceId
+                case positionTicks
+                case question
+                case subtitleStreamId
+                case previousQuestion
+                case previousAnswer
             }
         }
         /// - Remark: Generated from `#/components/schemas/WatchHistoryCalendarEvent`.
@@ -6672,6 +6768,300 @@ public enum Operations {
                     default:
                         try throwUnexpectedResponseStatus(
                             expectedStatus: "notFound",
+                            response: self
+                        )
+                    }
+                }
+            }
+            /// Undocumented response.
+            ///
+            /// A response with a code that is not documented in the OpenAPI document.
+            case undocumented(statusCode: Swift.Int, OpenAPIRuntime.UndocumentedPayload)
+        }
+        @frozen public enum AcceptableContentType: AcceptableProtocol {
+            case json
+            case other(Swift.String)
+            public init?(rawValue: Swift.String) {
+                switch rawValue.lowercased() {
+                case "application/json":
+                    self = .json
+                default:
+                    self = .other(rawValue)
+                }
+            }
+            public var rawValue: Swift.String {
+                switch self {
+                case let .other(string):
+                    return string
+                case .json:
+                    return "application/json"
+                }
+            }
+            public static var allCases: [Self] {
+                [
+                    .json
+                ]
+            }
+        }
+    }
+    /// - Remark: HTTP `POST /native/v1/playback/ask`.
+    /// - Remark: Generated from `#/paths//native/v1/playback/ask/post(askAboutPlayback)`.
+    public enum AskAboutPlayback {
+        public static let id: Swift.String = "askAboutPlayback"
+        public struct Input: Sendable, Hashable {
+            /// - Remark: Generated from `#/paths/native/v1/playback/ask/POST/header`.
+            public struct Headers: Sendable, Hashable {
+                public var accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.AskAboutPlayback.AcceptableContentType>]
+                /// Creates a new `Headers`.
+                ///
+                /// - Parameters:
+                ///   - accept:
+                public init(accept: [OpenAPIRuntime.AcceptHeaderContentType<Operations.AskAboutPlayback.AcceptableContentType>] = .defaultValues()) {
+                    self.accept = accept
+                }
+            }
+            public var headers: Operations.AskAboutPlayback.Input.Headers
+            /// - Remark: Generated from `#/paths/native/v1/playback/ask/POST/requestBody`.
+            @frozen public enum Body: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/native/v1/playback/ask/POST/requestBody/content/application\/json`.
+                case json(Components.Schemas.ViewingQuestion)
+            }
+            public var body: Operations.AskAboutPlayback.Input.Body
+            /// Creates a new `Input`.
+            ///
+            /// - Parameters:
+            ///   - headers:
+            ///   - body:
+            public init(
+                headers: Operations.AskAboutPlayback.Input.Headers = .init(),
+                body: Operations.AskAboutPlayback.Input.Body
+            ) {
+                self.headers = headers
+                self.body = body
+            }
+        }
+        @frozen public enum Output: Sendable, Hashable {
+            public struct Ok: Sendable, Hashable {
+                /// - Remark: Generated from `#/paths/native/v1/playback/ask/POST/responses/200/content`.
+                @frozen public enum Body: Sendable, Hashable {
+                    /// - Remark: Generated from `#/paths/native/v1/playback/ask/POST/responses/200/content/application\/json`.
+                    case json(Components.Schemas.ViewingAnswer)
+                    /// The associated value of the enum case if `self` is `.json`.
+                    ///
+                    /// - Throws: An error if `self` is not `.json`.
+                    /// - SeeAlso: `.json`.
+                    public var json: Components.Schemas.ViewingAnswer {
+                        get throws {
+                            switch self {
+                            case let .json(body):
+                                return body
+                            }
+                        }
+                    }
+                }
+                /// Received HTTP response body
+                public var body: Operations.AskAboutPlayback.Output.Ok.Body
+                /// Creates a new `Ok`.
+                ///
+                /// - Parameters:
+                ///   - body: Received HTTP response body
+                public init(body: Operations.AskAboutPlayback.Output.Ok.Body) {
+                    self.body = body
+                }
+            }
+            /// OK
+            ///
+            /// - Remark: Generated from `#/paths//native/v1/playback/ask/post(askAboutPlayback)/responses/200`.
+            ///
+            /// HTTP response code: `200 ok`.
+            case ok(Operations.AskAboutPlayback.Output.Ok)
+            /// The associated value of the enum case if `self` is `.ok`.
+            ///
+            /// - Throws: An error if `self` is not `.ok`.
+            /// - SeeAlso: `.ok`.
+            public var ok: Operations.AskAboutPlayback.Output.Ok {
+                get throws {
+                    switch self {
+                    case let .ok(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "ok",
+                            response: self
+                        )
+                    }
+                }
+            }
+            public struct BadRequest: Sendable, Hashable {
+                /// Creates a new `BadRequest`.
+                public init() {}
+            }
+            /// Bad Request
+            ///
+            /// - Remark: Generated from `#/paths//native/v1/playback/ask/post(askAboutPlayback)/responses/400`.
+            ///
+            /// HTTP response code: `400 badRequest`.
+            case badRequest(Operations.AskAboutPlayback.Output.BadRequest)
+            /// Bad Request
+            ///
+            /// - Remark: Generated from `#/paths//native/v1/playback/ask/post(askAboutPlayback)/responses/400`.
+            ///
+            /// HTTP response code: `400 badRequest`.
+            public static var badRequest: Self {
+                .badRequest(.init())
+            }
+            /// The associated value of the enum case if `self` is `.badRequest`.
+            ///
+            /// - Throws: An error if `self` is not `.badRequest`.
+            /// - SeeAlso: `.badRequest`.
+            public var badRequest: Operations.AskAboutPlayback.Output.BadRequest {
+                get throws {
+                    switch self {
+                    case let .badRequest(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "badRequest",
+                            response: self
+                        )
+                    }
+                }
+            }
+            public struct NotFound: Sendable, Hashable {
+                /// Creates a new `NotFound`.
+                public init() {}
+            }
+            /// Not Found
+            ///
+            /// - Remark: Generated from `#/paths//native/v1/playback/ask/post(askAboutPlayback)/responses/404`.
+            ///
+            /// HTTP response code: `404 notFound`.
+            case notFound(Operations.AskAboutPlayback.Output.NotFound)
+            /// Not Found
+            ///
+            /// - Remark: Generated from `#/paths//native/v1/playback/ask/post(askAboutPlayback)/responses/404`.
+            ///
+            /// HTTP response code: `404 notFound`.
+            public static var notFound: Self {
+                .notFound(.init())
+            }
+            /// The associated value of the enum case if `self` is `.notFound`.
+            ///
+            /// - Throws: An error if `self` is not `.notFound`.
+            /// - SeeAlso: `.notFound`.
+            public var notFound: Operations.AskAboutPlayback.Output.NotFound {
+                get throws {
+                    switch self {
+                    case let .notFound(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "notFound",
+                            response: self
+                        )
+                    }
+                }
+            }
+            public struct UnprocessableContent: Sendable, Hashable {
+                /// Creates a new `UnprocessableContent`.
+                public init() {}
+            }
+            /// Unprocessable Entity
+            ///
+            /// - Remark: Generated from `#/paths//native/v1/playback/ask/post(askAboutPlayback)/responses/422`.
+            ///
+            /// HTTP response code: `422 unprocessableContent`.
+            case unprocessableContent(Operations.AskAboutPlayback.Output.UnprocessableContent)
+            /// Unprocessable Entity
+            ///
+            /// - Remark: Generated from `#/paths//native/v1/playback/ask/post(askAboutPlayback)/responses/422`.
+            ///
+            /// HTTP response code: `422 unprocessableContent`.
+            public static var unprocessableContent: Self {
+                .unprocessableContent(.init())
+            }
+            /// The associated value of the enum case if `self` is `.unprocessableContent`.
+            ///
+            /// - Throws: An error if `self` is not `.unprocessableContent`.
+            /// - SeeAlso: `.unprocessableContent`.
+            public var unprocessableContent: Operations.AskAboutPlayback.Output.UnprocessableContent {
+                get throws {
+                    switch self {
+                    case let .unprocessableContent(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "unprocessableContent",
+                            response: self
+                        )
+                    }
+                }
+            }
+            public struct TooManyRequests: Sendable, Hashable {
+                /// Creates a new `TooManyRequests`.
+                public init() {}
+            }
+            /// Too Many Requests
+            ///
+            /// - Remark: Generated from `#/paths//native/v1/playback/ask/post(askAboutPlayback)/responses/429`.
+            ///
+            /// HTTP response code: `429 tooManyRequests`.
+            case tooManyRequests(Operations.AskAboutPlayback.Output.TooManyRequests)
+            /// Too Many Requests
+            ///
+            /// - Remark: Generated from `#/paths//native/v1/playback/ask/post(askAboutPlayback)/responses/429`.
+            ///
+            /// HTTP response code: `429 tooManyRequests`.
+            public static var tooManyRequests: Self {
+                .tooManyRequests(.init())
+            }
+            /// The associated value of the enum case if `self` is `.tooManyRequests`.
+            ///
+            /// - Throws: An error if `self` is not `.tooManyRequests`.
+            /// - SeeAlso: `.tooManyRequests`.
+            public var tooManyRequests: Operations.AskAboutPlayback.Output.TooManyRequests {
+                get throws {
+                    switch self {
+                    case let .tooManyRequests(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "tooManyRequests",
+                            response: self
+                        )
+                    }
+                }
+            }
+            public struct ServiceUnavailable: Sendable, Hashable {
+                /// Creates a new `ServiceUnavailable`.
+                public init() {}
+            }
+            /// Service Unavailable
+            ///
+            /// - Remark: Generated from `#/paths//native/v1/playback/ask/post(askAboutPlayback)/responses/503`.
+            ///
+            /// HTTP response code: `503 serviceUnavailable`.
+            case serviceUnavailable(Operations.AskAboutPlayback.Output.ServiceUnavailable)
+            /// Service Unavailable
+            ///
+            /// - Remark: Generated from `#/paths//native/v1/playback/ask/post(askAboutPlayback)/responses/503`.
+            ///
+            /// HTTP response code: `503 serviceUnavailable`.
+            public static var serviceUnavailable: Self {
+                .serviceUnavailable(.init())
+            }
+            /// The associated value of the enum case if `self` is `.serviceUnavailable`.
+            ///
+            /// - Throws: An error if `self` is not `.serviceUnavailable`.
+            /// - SeeAlso: `.serviceUnavailable`.
+            public var serviceUnavailable: Operations.AskAboutPlayback.Output.ServiceUnavailable {
+                get throws {
+                    switch self {
+                    case let .serviceUnavailable(response):
+                        return response
+                    default:
+                        try throwUnexpectedResponseStatus(
+                            expectedStatus: "serviceUnavailable",
                             response: self
                         )
                     }

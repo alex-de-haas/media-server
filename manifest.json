@@ -3,7 +3,7 @@
   "id": "com.haas.media-server",
   "name": "Media Server",
   "description": "Self-hosted media server: torrent ingest, automatic organize/identify/probe, and a Jellyfin-compatible streaming surface for native clients (Infuse).",
-  "version": "0.101.2",
+  "version": "0.102.0",
   "source": {
     "type": "git",
     "repository": "https://github.com/alex-de-haas/media-server.git",
@@ -250,7 +250,15 @@
       "required": false
     }
   },
+  "optionalCorePermissions": ["providers.live"],
   "settings": [
+    {
+      "key": "VIEWING_ASSISTANT_ENABLED",
+      "type": "boolean",
+      "default": "false",
+      "label": "Viewing assistant",
+      "description": "Enables Ask on Apple TV. Grant providers.live and enable one Live connection. Questions, recent dialogue, watched episode summaries and optional live microphone audio go to the provider and can incur API charges."
+    },
     {
       "key": "TORZNAB_URL",
       "type": "string",

@@ -11,6 +11,8 @@
 	  connections to the local network and to nothing else. A server out on the internet still has to
 	  present a valid certificate, which is the part worth keeping.
 	-->
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Talk to the viewing assistant while playback is paused. Your voice is sent to the configured Live provider.</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsLocalNetworking</key>

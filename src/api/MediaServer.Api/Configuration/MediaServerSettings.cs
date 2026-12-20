@@ -7,6 +7,8 @@ namespace MediaServer.Api.Configuration;
 /// </summary>
 public sealed class MediaServerSettings
 {
+    public bool ViewingAssistantEnabled { get; init; }
+
     /// <summary>TMDb API key (manifest <c>TMDB_API_KEY</c>, secret).</summary>
     public string? TmdbApiKey { get; init; }
 
@@ -93,6 +95,7 @@ public sealed class MediaServerSettings
         return new MediaServerSettings
         {
             TmdbApiKey = Read("TMDB_API_KEY"),
+            ViewingAssistantEnabled = ReadBool("VIEWING_ASSISTANT_ENABLED", false),
             SupportedLanguages = languages.Length > 0 ? languages : ["en-US"],
             WatchRegion = watchRegion,
             JellyfinServerName = Read("JELLYFIN_SERVER_NAME") ?? "Media Server",

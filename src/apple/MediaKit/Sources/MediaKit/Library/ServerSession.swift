@@ -97,6 +97,11 @@ public final class ServerSession {
         return bytes
     }
 
+    func voiceRequest() throws -> URLRequest {
+        guard let token = currentToken() else { throw ViewingFailure.unavailable }
+        return try ViewingVoice.request(server: paired.server, token: token)
+    }
+
     private func currentToken() -> String? {
         credentialLost ? nil : paired.identity.accessToken
     }

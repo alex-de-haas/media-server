@@ -21,6 +21,9 @@ import os
 /// transport bar and no Dolby Vision.
 struct PlayerView: UIViewControllerRepresentable {
     let stream: PlayableStream
+    let itemID: String
+    let isEpisode: Bool
+    let assistant: ViewingAssistant
     let startAt: Double
     let diagnostics: PlaybackDiagnostics?
 
@@ -105,14 +108,9 @@ struct PlayerView: UIViewControllerRepresentable {
         context.coordinator.observe(player, onProgress: onProgress)
         context.coordinator.observeCompletion(player, onEnded: onPlaybackEnded)
         context.coordinator.guardPlayback(player)
-        // Only where the choice is ours to make. Direct play serves the file as it stands, so the
-        // server reports no tracks and switching would fetch the same complete file again — every row
-        // unticked and nothing happening. AVKit's own picker is the one that works there.
-        if stream.decision == .remux {
-            context.coordinator.present(
-                controller, audio: audioTracks, subtitles: subtitleTracks,
-                chosen: stream, switching: switchTracks)
-        }
+        context.coordinator.present(
+            controller, audio: audioTracks, subtitles: subtitleTracks,
+            chosen: stream, switching: switchTracks)
 
         player.play()
         return controller
@@ -125,7 +123,8 @@ struct PlayerView: UIViewControllerRepresentable {
     }
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onFinished: onFinished, diagnostics: diagnostics)
+        Coordinator(onFinished: onFinished, diagnostics: diagnostics, itemID: itemID,
+                    isEpisode: isEpisode, assistant: assistant)
     }
 
     /// One row of the track menu, and whether it is the one being heard.
@@ -187,6 +186,10 @@ struct PlayerView: UIViewControllerRepresentable {
         var overlay: UIHostingController<DiagnosticsOverlay>?
 
         private weak var controller: AVPlayerViewController?
+        private weak var panel: UIViewController?
+        private let itemID: String
+        private let isEpisode: Bool
+        private let assistant: ViewingAssistant
         private var audio: [TitleTrack] = []
         private var subtitles: [TitleTrack] = []
         private var switching: ((String?, String?, Bool) async -> PlayableStream?)?
@@ -211,9 +214,13 @@ struct PlayerView: UIViewControllerRepresentable {
         private var subtitleTask: Task<Void, Never>?
         private var subtitlesEnabled = false
 
-        init(onFinished: @escaping (Double) -> Void, diagnostics: PlaybackDiagnostics?) {
+        init(onFinished: @escaping (Double) -> Void, diagnostics: PlaybackDiagnostics?,
+             itemID: String, isEpisode: Bool, assistant: ViewingAssistant) {
             self.onFinished = onFinished
             self.diagnostics = diagnostics
+            self.itemID = itemID
+            self.isEpisode = isEpisode
+            self.assistant = assistant
         }
 
         /// Every ten seconds, which is often enough that a resume lands where the viewer left and rare
@@ -321,7 +328,7 @@ struct PlayerView: UIViewControllerRepresentable {
                 await player.seek(to: at, toleranceBefore: .zero, toleranceAfter: .zero)
                 guard !Task.isCancelled, let self else { return }
                 self.diagnostics?.start(observing: item, from: at.seconds)
-                player.play()
+                if self.panel == nil { player.play() }
             }
         }
 
@@ -343,11 +350,44 @@ struct PlayerView: UIViewControllerRepresentable {
 
         private func refreshMenu() {
             guard let controller, let chosen else { return }
-            controller.transportBarCustomMenuItems = PlayerView.menu(
-                audio: audio, subtitles: subtitles, chosen: chosen
-            ) { [weak self] audioId, subtitleId, off in
-                self?.switch(audio: audioId, subtitle: subtitleId, off: off)
+            var items: [UIMenuElement] = []
+            // Direct play keeps AVKit's own track picker. Ask works with both transports.
+            if chosen.decision == .remux {
+                items = PlayerView.menu(audio: audio, subtitles: subtitles, chosen: chosen) {
+                    [weak self] audioId, subtitleId, off in
+                    self?.switch(audio: audioId, subtitle: subtitleId, off: off)
+                }
             }
+            if chosen.canAsk {
+                items.append(UIAction(title: String(localized: "Ask"), image: UIImage(systemName: "bubble.left.and.text.bubble.right")) {
+                    [weak self] _ in self?.openAssistant()
+                })
+            }
+            controller.transportBarCustomMenuItems = items
+        }
+
+        private func openAssistant() {
+            guard !finished, let controller, controller.presentedViewController == nil,
+                  let player, let chosen, chosen.canAsk else { return }
+            let position = player.currentTime().seconds
+            guard position.isFinite, position >= 0 else { return }
+            player.pause()
+            let view = ViewingPanel(assistant: assistant, itemID: itemID, isEpisode: isEpisode,
+                                    stream: chosen, position: position) { [weak self] resume in
+                guard let self, let panel = self.panel, !panel.isBeingDismissed else { return }
+                panel.dismiss(animated: true) { [weak self] in
+                    guard let self, !self.finished else { return }
+                    self.panel = nil
+                    if resume { self.player?.play() }
+                    else { self.player?.pause() }
+                }
+            }
+            let host = UIHostingController(rootView: view)
+            host.modalPresentationStyle = .overFullScreen
+            host.modalTransitionStyle = .crossDissolve
+            host.view.backgroundColor = .clear
+            panel = host
+            controller.present(host, animated: true)
         }
 
         /// Swapping a track means a different container, so it means a different URL and a new item.
@@ -368,7 +408,7 @@ struct PlayerView: UIViewControllerRepresentable {
 
                 // Checked after every suspension. The viewer may have left in the meantime, and a film
                 // that resumes into a player nobody can see is heard rather than watched.
-                guard !Task.isCancelled, let self, let replacement else { return }
+                guard !Task.isCancelled, let self, self.panel == nil, let replacement else { return }
 
                 let item = self.feed(replacement, ownLoader: self.ownLoader, cacheStorage: self.cacheStorage)
                 player.replaceCurrentItem(with: item)
@@ -378,7 +418,7 @@ struct PlayerView: UIViewControllerRepresentable {
                 self.diagnostics?.loader = self.loader
                 self.diagnostics?.start(observing: item)
                 self.guardPlayback(player)
-                player.play()
+                if self.panel == nil { player.play() }
 
                 self.chosen = replacement
                 self.refreshMenu()
@@ -391,6 +431,8 @@ struct PlayerView: UIViewControllerRepresentable {
             // Natural completion also dismisses the cover, which calls dismantle afterwards.
             guard !finished else { return }
             finished = true
+            panel?.dismiss(animated: false)
+            panel = nil
             completion.stop()
             onProgress = nil
             guardian.stop()
