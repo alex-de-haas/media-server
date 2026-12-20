@@ -37,6 +37,7 @@ public struct PlayableStream: Equatable, Sendable, Identifiable {
     /// the server's to make.
     public let audioStreamId: String?
     public let subtitleStreamId: String?
+    public private(set) var canAsk = false
 }
 
 /// Why a title cannot be played, in terms a screen can say out loud.
@@ -123,11 +124,11 @@ extension PlaybackPlan {
     /// beside a 1080p one it can, and collapsing that to a single verdict would hide the copy that
     /// works. The caller takes the first that plays.
     static func all(_ dto: Components.Schemas.NativePlaybackResolutionResponse, server: URL) -> [PlaybackPlan] {
-        dto.sources.map { PlaybackPlan($0, server: server) }
+        dto.sources.map { PlaybackPlan($0, server: server, canAsk: dto.canAsk == true) }
     }
 
     /// Built from one source's resolution, and refused when it does not amount to something openable.
-    init(_ dto: Components.Schemas.NativePlaybackResolution, server: URL) {
+    init(_ dto: Components.Schemas.NativePlaybackResolution, server: URL, canAsk: Bool = false) {
         guard dto.decision != .unsupported else {
             self = .refused(PlaybackRefusal(dto.reason), source: dto.mediaSourceId)
             return
@@ -155,6 +156,7 @@ extension PlaybackPlan {
             signalling: dto.signalling,
             sourceDynamicRange: dto.sourceDynamicRange,
             audioStreamId: dto.audioStreamId,
-            subtitleStreamId: dto.subtitleStreamId))
+            subtitleStreamId: dto.subtitleStreamId,
+            canAsk: canAsk))
     }
 }

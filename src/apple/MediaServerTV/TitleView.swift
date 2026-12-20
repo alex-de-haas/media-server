@@ -120,6 +120,9 @@ struct TitleView: View {
             let version = detail?.versions.first { $0.id == stream.mediaSourceId }
             PlayerView(
                 stream: stream,
+                itemID: itemID,
+                isEpisode: detail?.kind == "Episode",
+                assistant: playback.assistant,
                 startAt: startAt,
                 diagnostics: diagnostics,
                 ownLoader: ownLoader,

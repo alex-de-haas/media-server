@@ -70,6 +70,7 @@ public static class NativeEndpoints
         group.MapNativeGroupEndpoints();
         group.MapNativeHomeEndpoints();
         group.MapNativeEpisodeEndpoints();
+        group.MapViewingAssistant();
 
         group.MapGet("/items/{id:guid}", async (
             Guid id,
@@ -103,6 +104,7 @@ public static class NativeEndpoints
             ClaimsPrincipal principal,
             MediaServerDbContext database,
             NativePlaybackResolver resolver,
+            MediaServerSettings settings,
             CancellationToken cancellationToken) =>
         {
             if (await principal.ResolveAppUserIdAsync(database, cancellationToken) is not { } appUserId)
@@ -113,7 +115,7 @@ public static class NativeEndpoints
             var resolved = await resolver.ResolveAsync(
                 body.ItemId, appUserId, body.Profile, body.AudioStreamId, body.SubtitleStreamId,
                 body.SubtitlesOff, cancellationToken);
-            return resolved is null ? Results.NotFound() : Results.Ok(resolved);
+            return resolved is null ? Results.NotFound() : Results.Ok(resolved with { CanAsk = settings.ViewingAssistantEnabled });
         }).RequireAuthorization()
           .Produces<NativePlaybackResolutionResponse>()
           .Produces(StatusCodes.Status404NotFound);

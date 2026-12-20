@@ -917,6 +917,51 @@
         }
       }
     },
+    "/native/v1/playback/ask": {
+      "post": {
+        "tags": [
+          "ViewingAssistantEndpoints"
+        ],
+        "operationId": "askAboutPlayback",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ViewingQuestion"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ViewingAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request"
+          },
+          "404": {
+            "description": "Not Found"
+          },
+          "422": {
+            "description": "Unprocessable Entity"
+          },
+          "429": {
+            "description": "Too Many Requests"
+          },
+          "503": {
+            "description": "Service Unavailable"
+          }
+        }
+      }
+    },
     "/native/v1/items/{id}": {
       "get": {
         "tags": [
@@ -2719,6 +2764,12 @@
             "items": {
               "$ref": "#/components/schemas/NativePlaybackResolution"
             }
+          },
+          "canAsk": {
+            "type": [
+              "null",
+              "boolean"
+            ]
           }
         }
       },
@@ -3632,6 +3683,73 @@
           }
         }
       },
+      "ViewingAnswer": {
+        "required": [
+          "answer",
+          "sources"
+        ],
+        "type": "object",
+        "properties": {
+          "answer": {
+            "type": "string"
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "ViewingQuestion": {
+        "required": [
+          "itemId",
+          "mediaSourceId",
+          "positionTicks",
+          "question"
+        ],
+        "type": "object",
+        "properties": {
+          "itemId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "mediaSourceId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "positionTicks": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int64"
+          },
+          "question": {
+            "type": "string"
+          },
+          "subtitleStreamId": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "uuid"
+          },
+          "previousQuestion": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "previousAnswer": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        }
+      },
       "WatchHistoryCalendarEvent": {
         "required": [
           "entryId",
@@ -3992,6 +4110,9 @@
     },
     {
       "name": "SseEndpoints"
+    },
+    {
+      "name": "ViewingAssistantEndpoints"
     }
   ]
 }

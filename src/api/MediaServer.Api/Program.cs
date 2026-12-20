@@ -90,6 +90,9 @@ builder.Services.AddScoped<NativeMediaResolver>();
 builder.Services.AddScoped<NativePlaybackResolver>();
 builder.Services.AddScoped<NativePreferenceService>();
 builder.Services.AddScoped<NativeSessionService>();
+builder.Services.AddScoped<ViewingContextReader>();
+builder.Services.AddHttpClient<ViewingAssistantClient>(client => client.Timeout = TimeSpan.FromSeconds(12))
+    .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 builder.Services.AddHostedService<ChangeLogPruner>();
 
 // Playback observation. Off unless the operator
@@ -390,6 +393,10 @@ builder.Services.AddHostedService<ImageCacheSweepWorker>();
 builder.Services.AddRateLimiter(options =>
 {
     options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    options.AddPolicy(ViewingAssistantEndpoints.RatePolicy, context =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            context.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value ?? "unknown",
+            _ => new FixedWindowRateLimiterOptions { PermitLimit = 6, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
     options.AddPolicy(JellyfinSystemEndpoints.AuthRateLimitPolicy, context =>
         RateLimitPartition.GetFixedWindowLimiter(
             context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
@@ -612,6 +619,7 @@ app.Use(async (context, next) =>
 });
 app.UseAuthorization();
 app.UseRateLimiter();
+app.UseWebSockets();
 
 // Liveness/readiness probe on the internal surface.
 app.MapGet("/health", () => Results.Ok(new { status = "ok" }));

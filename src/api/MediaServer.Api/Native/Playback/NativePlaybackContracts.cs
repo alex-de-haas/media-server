@@ -112,4 +112,5 @@ public sealed record NativePlaybackResolution(
 
 public sealed record NativePlaybackResolutionResponse(
     Guid ItemId,
-    IReadOnlyList<NativePlaybackResolution> Sources);
+    IReadOnlyList<NativePlaybackResolution> Sources,
+    bool? CanAsk = null);

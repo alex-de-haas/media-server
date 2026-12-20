@@ -10,6 +10,9 @@ import MediaServerAPI
 @MainActor
 public final class PlaybackService {
     private let session: ServerSession
+    public var assistant: ViewingAssistant {
+        ViewingAssistant(api: session.api(), liveRequest: { [session] in try session.voiceRequest() })
+    }
     private let preferences: PlaybackPreferencesStore
     private let device: any DeviceCapabilities
 
