@@ -12,7 +12,7 @@ private final class SurfaceStub: ClientTransport, @unchecked Sendable {
 
     private let lock = NSLock()
     private var answers: [String: [Answer]]
-    private(set) var requests: [(path: String, authorization: String?)] = []
+    private(set) var requests: [(path: String, authorization: String?, fullPath: String?)] = []
 
     init(_ answers: [String: [Answer]]) {
         self.answers = answers
@@ -23,7 +23,7 @@ private final class SurfaceStub: ClientTransport, @unchecked Sendable {
     ) async throws -> (HTTPResponse, HTTPBody?) {
         let path = request.path?.split(separator: "?").first.map(String.init) ?? ""
         let answer: Answer = lock.withLock {
-            requests.append((path, request.headerFields[.authorization]))
+            requests.append((path, request.headerFields[.authorization], request.path))
             guard var queued = answers[path], !queued.isEmpty else { return (404, "") }
             // The last answer repeats, so "401 then 200 for ever" needs only two entries.
             let next = queued.count == 1 ? queued[0] : queued.removeFirst()
@@ -1098,6 +1098,96 @@ struct SeriesEpisodeTests {
         #expect(try await library.episodes(for: "series", seasonID: "season").first?.id == "episode")
         #expect(library.items.isEmpty)
         #expect(surface.tokensSeen == ["Bearer old-token"])
+    }
+}
+
+@Suite("Next episode in local series order")
+@MainActor
+struct EpisodeContextTests {
+    private func row(_ id: String, _ season: Int32?, _ number: Int32?, end: Int32? = nil,
+                     versions: Int32 = 1) -> TitleEpisode {
+        TitleEpisode(.init(episode: .init(
+            id: id, seasonId: season.map { "season-\($0)" }, seasonNumber: season,
+            episodeNumber: number, episodeNumberEnd: end, title: id,
+            media: .init(versionCount: versions, sizeBytes: 0))))
+    }
+
+    private func context(_ episode: TitleEpisode, season: TitleSeason? = nil) throws -> EpisodeContext {
+        let json = item("series", "Show").replacingOccurrences(
+            of: #""kind":"Movie""#, with: #""kind":"Series","imdbId":"tt1234567""#)
+        let series = TitleDetail(try JSONDecoder().decode(Components.Schemas.NativeItemDto.self, from: Data(json.utf8)))
+        return EpisodeContext(series: series, season: season, episode: episode)
+    }
+
+    @Test func completionUsesTheLibraryDurationWithoutChangingTheSelectedTimeline() throws {
+        let sources = #"""
+        "mediaSources":[
+          {"id":"short","fileName":"short.mp4","container":"mp4","sizeBytes":123,"durationTicks":12000000000,"streams":[]},
+          {"id":"long","fileName":"long.mp4","container":"mp4","sizeBytes":456,"durationTicks":15000000000,"streams":[]}
+        ]
+        """#
+        let json = item("episode", "Show").replacingOccurrences(of: #""mediaSources":[]"#, with: sources)
+        func detail(_ json: String) throws -> TitleDetail {
+            TitleDetail(try JSONDecoder().decode(Components.Schemas.NativeItemDto.self, from: Data(json.utf8)))
+        }
+        let episode = try detail(json.replacingOccurrences(of: #""kind":"Movie""#, with: #""kind":"Episode""#))
+        #expect(episode.versions.first?.durationSeconds == 1200)
+        #expect(episode.episodeCompletionSeconds == 1500)
+        #expect(try detail(json).episodeCompletionSeconds == nil)
+    }
+
+    @Test func followingFileRetainsSeriesIdentityAndSkipsTheCoveredRange() throws {
+        let current = row("double", 2, 3, end: 4)
+        let next = row("next", 2, 5, end: 6)
+        let result = try context(current).successor(in: [next, row("earlier", 2, 1), current])
+        #expect(result?.seriesID == "series")
+        #expect(result?.imdbID == "tt1234567")
+        #expect(result?.itemID == "next")
+        #expect(result?.season == 2)
+        #expect(result?.episode == 5)
+        #expect(result?.episodeEnd == 6)
+    }
+
+    @Test func onlyTheImmediatelyFollowingSeasonCanContinueTheSeries() async throws {
+        let path = "/native/v1/items/series/episodes"
+        let surface = SurfaceStub([path: [(200, """
+        [{"episode":{"id":"finale","seasonNumber":1,"episodeNumber":9,"title":"Finale"}},
+         {"episode":{"id":"next","seasonNumber":2,"episodeNumber":1,"title":"Premiere",
+           "userData":{"key":"next","playbackPositionTicks":0,"playCount":1,"isFavorite":false,"played":true}}}]
+        """)]])
+        let library = LibraryStore(session: ServerSession(paired: pairing(), store: InMemoryCredentialStore(), transport: surface))
+        let current = try context(row("finale", 1, 9))
+        let next = try await library.nextEpisode(after: current)
+        #expect(next?.itemID == "next")
+        #expect(next?.season == 2)
+        #expect(surface.requests.map(\.fullPath) == [path])
+        #expect(surface.tokensSeen == ["Bearer old-token"])
+    }
+
+    @Test func skipsNeitherGapsNorAmbiguousOrUnavailableFiles() throws {
+        let current = row("current", 1, 2)
+        let next = row("next", 1, 3)
+        let premiere = row("premiere", 2, 1)
+        let playing = try context(current)
+        for rows in [
+            [current], [next], [row("new-id", 1, 2), next], [row("current", 1, 2, end: 3), next],
+            [current, row("gap", 1, 4), premiere], [current, row("gap", 2, 2)], [current, row("gap", 3, 1)],
+            [current, row("unknown", 1, nil), premiere], [current, row("missing", 1, 3, versions: 0), premiere],
+            [current, next, row("duplicate", 1, 3)], [current, next, row("overlap", 1, 1, end: 2)],
+            [current, row("combined", 1, 3, end: 4), row("overlap", 1, 4)], [current, row("current", 1, 3)]
+        ] {
+            #expect(playing.successor(in: rows) == nil)
+        }
+    }
+
+    @Test func specialsStaySeparateAndConflictingSeasonIdentitiesAreIgnored() throws {
+        let special = row("special", 0, 1)
+        let playing = try context(special)
+        #expect(playing.successor(in: [special, row("pilot", 1, 1)]) == nil)
+        #expect(playing.successor(in: [special, row("bonus", 0, 2)])?.itemID == "bonus")
+        let season = TitleSeason(id: "season-1", number: 1, title: "First", episodeCount: 1)
+        #expect(try context(special, season: season).season == nil)
+        #expect(try context(row("legacy", nil, 1), season: season).season == 1)
     }
 }
 

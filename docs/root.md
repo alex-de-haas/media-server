@@ -188,6 +188,7 @@ Plans: 7 In Progress · 2 Blocked · 2 Draft · 1 On Hold.
 - [Apple Client](features/apple-client/feature.md) — The first-party Apple client that pairs a television with a server, browses the library and plays it through server-side repackaging. · [plan](features/apple-client/plan.md): In Progress, 17/23, updated 2026-10-26
 - [Apple Client Core — plan](features/apple-client-core/plan.md) — Remaining local library mirror, television startup measurements and native operation naming for the Apple client. · In Progress, 19/27, updated 2026-10-10
 - [Apple Client Visual Design and Collections](features/apple-client-visual-design/feature.md) — Apple client visual design and collections, including refresh behavior and the unsupported-server retry.
+- [Apple TV episode actions](features/apple-episode-actions/feature.md) — Apple TV offers Skip Intro and Next Episode at marked times and lets the viewer choose what to do when an episode ends.
 - [Apple Playback Buffering](features/apple-playback-buffering/feature.md) — Apple client playback caching in memory or on disk, or native AVPlayer buffering when the cache is off.
 - [Apple Playback Stalls and Audio Dropouts](features/apple-playback-stall-investigation/plan.md) — Find and fix why Apple TV playback occasionally freezes or loses audio, one symptom at a time. · In Progress, 6/10, updated 2026-12-14
 - [Apple Series Browsing](features/apple-series-browsing/feature.md) — The tvOS series screen with a season selector above a rail of episode cards.

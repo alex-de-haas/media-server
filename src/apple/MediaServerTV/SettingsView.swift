@@ -75,6 +75,10 @@ struct SettingsView: View {
           .font(.caption)
           .foregroundStyle(.secondary)
 
+        Text("Contains data from IntroDB (introdb.app), available under the ODbL.")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+
         Text("Diagnostics").font(.title2.bold()).padding(.top, 20)
         Button(showDiagnostics ? "Hide diagnostics settings" : "Diagnostics settings") {
           showDiagnostics.toggle()

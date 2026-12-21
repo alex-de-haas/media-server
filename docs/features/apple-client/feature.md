@@ -1,6 +1,6 @@
 ---
 created: 2026-08-10
-updated: 2026-12-14
+updated: 2026-12-21
 summary: The first-party Apple client that pairs a television with a server, browses the library and plays it through server-side repackaging.
 ---
 
@@ -213,11 +213,14 @@ that always works; over-claiming breaks one.
 
 ## Playback completion
 
-When a movie or episode reaches the end of its file, the tvOS player closes and returns
-to the title detail screen that opened it. Completion reports the final position and
-refreshes the title's watched state through the same stop path as manual dismissal.
-The player stops its loader, recovery and track-switch tasks before dismissing; teardown
-reports the stop only once. Releasing the completion observer also removes its
+At the end of a movie or the last available episode, the tvOS player closes
+and returns to the current title. With a successor, the viewer can choose
+[Next Episode](../apple-episode-actions/feature.md) or Close. Playback never
+advances on a timer. Completed episodes report the duration the library uses
+for watched status. Manual dismissal reports the actual position. Both refresh
+the title's watched state through the same stop path.
+The player stops its loader, recovery and track-switch tasks before dismissal.
+Teardown reports the stop only once. Releasing the completion observer also removes its
 notification registration, even without an explicit stop. Completion follows the current
 player item after track switches or loader recovery and ignores notifications from
 replaced or unrelated items.
@@ -796,9 +799,10 @@ native group list and paged member routes using the generated Swift client.
 
 - `PlaybackCompletionTests` covers natural completion with the local video fixture,
   replacement and unrelated items, duplicate notifications, and observer removal on stop.
-  On Apple TV, let a movie and an episode finish, including after a track switch, and
-  verify return to their details with the watched state refreshed. Manual Back still
-  dismisses playback and preserves the resume position.
+  On Apple TV, let a movie and a final episode finish, including after a track switch,
+  and verify return to their details with the watched state refreshed. Test both
+  choices at the end of an episode with a successor. Manual Back still dismisses
+  playback and preserves the resume position.
 
 - Explicit version selection preserves pending and unsupported refusals even when another
   copy plays; missing selected sources do not fall back, and automatic selection still
