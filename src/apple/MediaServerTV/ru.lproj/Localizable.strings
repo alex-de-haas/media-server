@@ -24,3 +24,10 @@
 "Enter a question of up to 500 characters." = "Введи вопрос длиной до 500 символов.";
 "Too many questions. Try again in a minute." = "Слишком много вопросов. Попробуй через минуту.";
 "The assistant is unavailable. Try again later." = "Помощник недоступен. Попробуй позже.";
+"Skip Intro" = "Пропустить";
+"Skip the opening credits" = "Пропустить заставку";
+"Next: Ep. %lld" = "К серии %lld";
+"Next Episode" = "Следующая серия";
+"Episode finished" = "Серия закончилась";
+"Could not play the next episode." = "Не удалось воспроизвести следующую серию.";
+"Contains data from IntroDB (introdb.app), available under the ODbL." = "Использованы данные IntroDB (introdb.app) по лицензии ODbL.";

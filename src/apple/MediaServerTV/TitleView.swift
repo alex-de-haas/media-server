@@ -6,7 +6,9 @@ import SwiftUI
 /// Versions come first among the details because they are the only choice that changes what is played
 /// rather than how — a 4K copy and a 1080p one are different films as far as an evening is concerned.
 struct TitleView: View {
-    let itemID: String
+    private let originalID: String
+    @State private var episode: EpisodeContext?
+    private var itemID: String { episode?.itemID ?? originalID }
     let library: LibraryStore
     let loader: ArtworkLoader
     let playback: PlaybackService
@@ -15,8 +17,10 @@ struct TitleView: View {
         self.init(itemID: title.id, library: library, loader: loader, playback: playback)
     }
 
-    init(itemID: String, library: LibraryStore, loader: ArtworkLoader, playback: PlaybackService) {
-        self.itemID = itemID
+    init(itemID: String, library: LibraryStore, loader: ArtworkLoader, playback: PlaybackService,
+         episode: EpisodeContext? = nil) {
+        self.originalID = itemID
+        _episode = State(initialValue: episode)
         self.library = library
         self.loader = loader
         self.playback = playback
@@ -38,33 +42,8 @@ struct TitleView: View {
     @FocusState private var focusedPlayPosition: Double?
 
     @State private var plan: PlaybackPlan?
-    @State private var playing: PlayableStream?
-    @State private var session: String?
-
-    /// Where the viewing about to open begins — the resume point, or zero for a film started over —
-    /// and, while the server is being asked, which button is waiting on it.
-    @State private var startAt: Double = 0
+    @State private var playing: ActivePlayback?
     @State private var resolvingFrom: Double?
-
-    /// Decided once when a film starts, and held for as long as it plays.
-    ///
-    /// It used to be read inside the cover's builder, which runs again on every redraw. The controller
-    /// is built once, so a second diagnostics object would either replace the one collecting the run
-    /// being watched or — worse, because it looks like nothing — be created and quietly dropped every
-    /// second for the length of a film.
-    @State private var diagnostics: PlaybackDiagnostics?
-    @State private var ownLoader = true
-    @State private var cacheStorage: PlaybackCacheStorage = .memory
-
-    /// Which viewing this is. The session opens beside the player now, so its answer can land after the
-    /// viewer has left — and assigning it then would leave a session id belonging to a film nobody is
-    /// watching, for the next film's progress to be filed against.
-    @State private var viewing = 0
-
-    /// Where a viewing ended, when it ended before its session had opened. The session is still open on
-    /// the server by then — the request went out — so the honest thing is to close it as soon as its id
-    /// arrives, rather than leave it open for ever and lose the position with it.
-    @State private var endedAt: (viewing: Int, position: Double)?
 
     var body: some View {
         ScrollView {
@@ -91,6 +70,7 @@ struct TitleView: View {
             failure = nil
             do {
                 let loaded = try await library.detail(for: itemID)
+                guard loaded.id == itemID else { return }
                 detail = loaded
             } catch {
                 failure = String(describing: error)
@@ -104,7 +84,7 @@ struct TitleView: View {
             }
         }
         .task(id: detail) {
-            guard let detail, !detail.isSeries, chosenVersion == nil else { return }
+            guard let detail, !detail.isSeries, chosenVersion == nil, playing == nil else { return }
             automaticVersion = nil
             selectionFailed = false
             do {
@@ -116,44 +96,20 @@ struct TitleView: View {
                 selectionFailed = true
             }
         }
-        .fullScreenCover(item: $playing) { stream in
-            let version = detail?.versions.first { $0.id == stream.mediaSourceId }
-            PlayerView(
-                stream: stream,
-                itemID: itemID,
-                isEpisode: detail?.kind == "Episode",
-                assistant: playback.assistant,
-                startAt: startAt,
-                diagnostics: diagnostics,
-                ownLoader: ownLoader,
-                cacheStorage: cacheStorage,
-                audioTracks: version?.audio ?? [],
-                subtitleTracks: version?.subtitles ?? [],
-                switchTracks: { audioId, subtitleId, off in
-                    await switchTracks(to: stream, audio: audioId, subtitle: subtitleId, off: off)
-                },
-                onProgress: { position in
-                    guard let session else { return }
-                    Task { await playback.report(
-                        itemId: itemID, playSessionId: session, positionSeconds: position) }
-                },
-                onPlaybackEnded: { playing = nil },
-                onFinished: { position in
-                    let ended = session
-                    session = nil
-                    diagnostics = nil
-
-                    // Noted whether or not a session exists: when one is still being opened, this is
-                    // the position it will be closed at the moment its id arrives.
-                    endedAt = (viewing, position)
-
-                    guard let ended else { return }
-                    Task {
-                        await playback.stop(itemId: itemID, playSessionId: ended, positionSeconds: position)
-                        await refresh()
-                    }
-                })
-            .ignoresSafeArea()
+        .fullScreenCover(isPresented: Binding(
+            get: { playing != nil }, set: { if !$0 { playing = nil } }
+        )) {
+            if let current = playing {
+                PlaybackScreen(
+                    current: current, library: library, playback: playback,
+                    advance: { next in await advance(from: current, to: next) },
+                    close: { if playing?.id == current.id { playing = nil } },
+                    stopped: { if itemID == current.detail.id { await refresh() } }
+                )
+                // One controller and history session for each episode, even inside the same cover.
+                .id(current.id)
+                .ignoresSafeArea()
+            }
         }
     }
 
@@ -161,7 +117,7 @@ struct TitleView: View {
     /// knows: a film left halfway offers to resume, one watched to the end is marked so. The screen was
     /// fetched once when it opened and kept saying "Play" about a film the viewer had just left.
     private func refresh() async {
-        guard let loaded = try? await library.detail(for: itemID) else { return }
+        guard let loaded = try? await library.detail(for: itemID), loaded.id == itemID else { return }
         detail = loaded
     }
 
@@ -209,94 +165,46 @@ struct TitleView: View {
         }
     }
 
-    /// The same film with different tracks, or nil when the server would not give it.
-    ///
-    /// Resolved rather than assembled here: which tracks a container can carry is the server's
-    /// question, and a client that edited the URL itself would be answering it from the wrong side.
-    /// The edition is pinned, so switching a dub cannot quietly move a viewer to another copy.
-    private func switchTracks(
-        to stream: PlayableStream, audio: String?, subtitle: String?, off: Bool
-    ) async -> PlayableStream? {
-        guard case .play(let replacement) = try? await playback.plan(
-            for: itemID,
-            preferring: stream.mediaSourceId,
-            audioStreamId: audio,
-            subtitleStreamId: subtitle,
-            subtitlesOff: off),
-            replacement.mediaSourceId == stream.mediaSourceId
-        else {
-            return nil
-        }
-
-        return replacement
-    }
-
     private func play(_ detail: TitleDetail, from position: Double) async {
         resolvingFrom = position
         defer { resolvingFrom = nil }
-
         let asked = Date()
-
         do {
-            // The version the viewer picked, not whichever the server listed first. A picker that
-            // changes what is listed and not what happens is worse than no picker at all.
             let answer = try await playback.plan(for: itemID, preferring: chosenVersion,
                                                  sourceOrder: detail.versions.map(\.id))
             automaticVersion = answer.mediaSourceId
             plan = answer
-
             guard case .play(let stream) = answer else { return }
-
-            // Made here rather than in the cover's builder, so the run being watched is collected by
-            // one object from beginning to end.
-            let preferences = PlaybackPreferencesStore().load()
-            let watching = preferences.showDiagnostics
-                ? PlaybackDiagnostics() : nil
-            watching?.resolved(after: Date().timeIntervalSince(asked))
-            diagnostics = watching
-            ownLoader = preferences.usesOwnLoader
-            cacheStorage = preferences.cacheStorage
-
-            // The film opens now. Everything a viewer is waiting for is in hand, and the only thing
-            // still outstanding — the session a progress report is filed against — was always best
-            // effort: a server that will not open one is no reason to keep somebody watching a
-            // spinner. It was on the critical path for no reason but the order it was written in.
-            startAt = position
-            playing = stream
-
-            // Alongside, not before. Opening it at all is what leaves a record for a viewer who
-            // stops after ten seconds; a report filed a moment late is a report filed.
-            viewing += 1
-            let opening = viewing
-            Task { @MainActor in
-                let opened = try? await playback.start(
-                    itemId: itemID,
-                    mediaSourceId: stream.mediaSourceId,
-                    positionSeconds: position)
-
-                guard let opened else { return }
-
-                // Only if this is still the viewing that asked. Counted rather than compared against
-                // the stream, because leaving a film and starting the same one again is two viewings
-                // and the first one's session must not be filed against the second.
-                if opening == viewing, endedAt?.viewing != opening {
-                    session = opened
-                    return
-                }
-
-                // It ended while this was in flight. The server has an open session either way, so it
-                // is closed here at the position the viewer actually reached instead of being dropped.
-                await playback.stop(
-                    itemId: itemID,
-                    playSessionId: opened,
-                    positionSeconds: endedAt?.viewing == opening ? endedAt?.position ?? 0 : 0)
-                await refresh()
-            }
+            playing = ActivePlayback(detail: detail, episode: episode, stream: stream,
+                                     from: position, asked: asked, playback: playback)
         } catch {
-            // Shown on a television, so the sentence Foundation writes rather than the type's whole
-            // description — a viewer can do nothing with a decoding path.
             plan = .refused(.unknown(error.localizedDescription), source: chosenVersion ?? "")
         }
+    }
+
+    /// Keep the current episode intact until the server can actually play its successor.
+    private func advance(from current: ActivePlayback, to next: EpisodeContext) async -> Bool {
+        guard let loaded = try? await library.detail(for: next.itemID),
+              loaded.id == next.itemID, loaded.kind == "Episode", !Task.isCancelled else { return false }
+        let asked = Date()
+        guard let answer = try? await playback.plan(for: next.itemID, sourceOrder: loaded.versions.map(\.id)),
+              case .play(let stream) = answer, !Task.isCancelled,
+              playing?.id == current.id, scenePhase == .active else { return false }
+
+        // Choosing Next Episode skips the remaining credits, including on short shows
+        // with long credits. A failed transition or Back still records the actual time.
+        if let duration = current.version?.durationSeconds, duration > 0 {
+            current.history.finish(duration) {}
+        }
+        episode = next
+        detail = loaded
+        chosenVersion = nil
+        automaticVersion = stream.mediaSourceId
+        selectionFailed = false
+        plan = answer
+        playing = ActivePlayback(detail: loaded, episode: next, stream: stream,
+                                 from: loaded.resumeSeconds, asked: asked, playback: playback)
+        return true
     }
 
     /// Each refusal is shown as itself. The server answers with a machine-readable reason precisely so a
@@ -679,7 +587,10 @@ private struct SeriesEpisodesView: View {
                         LazyHStack(alignment: .top, spacing: 32) {
                             ForEach(store.episodes) { episode in
                                 NavigationLink {
-                                    TitleView(itemID: episode.id, library: library, loader: loader, playback: playback)
+                                    TitleView(itemID: episode.id, library: library, loader: loader, playback: playback,
+                                              episode: EpisodeContext(series: detail, season: detail.seasons.first {
+                                                  $0.id == store.selectedSeasonID
+                                              }, episode: episode))
                                 } label: {
                                     episodeCard(episode)
                                 }

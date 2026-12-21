@@ -44,6 +44,9 @@ struct PlayerView: UIViewControllerRepresentable {
     /// straight back.
     let switchTracks: (String?, String?, Bool) async -> PlayableStream?
 
+    let markers: EpisodeMarkers
+    let nextNumber: Int?
+    let onNext: () -> Void
     let onProgress: (Double) -> Void
     let onPlaybackEnded: () -> Void
     let onFinished: (Double) -> Void
@@ -112,11 +115,14 @@ struct PlayerView: UIViewControllerRepresentable {
             controller, audio: audioTracks, subtitles: subtitleTracks,
             chosen: stream, switching: switchTracks)
 
+        context.coordinator.updateActions(markers, nextNumber: nextNumber, onNext: onNext)
         player.play()
         return controller
     }
 
-    func updateUIViewController(_ controller: AVPlayerViewController, context: Context) {}
+    func updateUIViewController(_ controller: AVPlayerViewController, context: Context) {
+        context.coordinator.updateActions(markers, nextNumber: nextNumber, onNext: onNext)
+    }
 
     static func dismantleUIViewController(_ controller: AVPlayerViewController, coordinator: Coordinator) {
         coordinator.finish()
@@ -182,6 +188,11 @@ struct PlayerView: UIViewControllerRepresentable {
 
         private let diagnostics: PlaybackDiagnostics?
         private var token: Any?
+        private var actionObserver: Any?
+        private var markers = EpisodeMarkers()
+        private var nextNumber: Int?
+        private var onNext: (() -> Void)?
+        private var visibleAction: EpisodeMarkers.Action?
         private weak var player: AVPlayer?
         var overlay: UIHostingController<DiagnosticsOverlay>?
 
@@ -246,6 +257,63 @@ struct PlayerView: UIViewControllerRepresentable {
                     self.onProgress?(self.assistantPause?.seconds ?? seconds)
                 }
             }
+        }
+
+        // Position updates for AVKit actions are independent of ten-second server reports.
+        // Observe the player so the same markers follow track changes and loader recovery.
+        func updateActions(_ markers: EpisodeMarkers, nextNumber: Int?, onNext: @escaping () -> Void) {
+            guard isEpisode, !finished, let player else { return }
+            self.markers = markers
+            self.nextNumber = nextNumber
+            self.onNext = onNext
+            if actionObserver == nil, markers.intro != nil || markers.outro != nil {
+                actionObserver = player.addPeriodicTimeObserver(
+                    forInterval: CMTime(value: 1, timescale: 5), queue: .main
+                ) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.refreshAction() }
+                }
+            }
+            refreshAction()
+        }
+
+        private func currentAction() -> EpisodeMarkers.Action? {
+            guard !finished, panel == nil, let player,
+                  player.currentItem?.status == .readyToPlay else { return nil }
+            return markers.action(at: player.currentTime().seconds, hasNext: nextNumber != nil)
+        }
+
+        private func refreshAction() {
+            let action = currentAction()
+            guard let controller, action != visibleAction else { return }
+            visibleAction = action
+            guard let action else {
+                controller.contextualActions = []
+                return
+            }
+            let title: String
+            switch action {
+            case .skipIntro: title = String(localized: "Skip Intro")
+            case .nextEpisode:
+                guard let nextNumber else { return }
+                title = String(localized: "Next: Ep. \(nextNumber)")
+            }
+            let button = UIAction(title: title) { [weak self] _ in
+                // Focus may still be on a disappearing button immediately after a seek.
+                guard let self, self.currentAction() == action else { return }
+                switch action {
+                case .skipIntro(let end):
+                    self.player?.seek(to: CMTime(seconds: end, preferredTimescale: 1000),
+                                      toleranceBefore: .zero, toleranceAfter: .zero)
+                case .nextEpisode:
+                    self.onNext?()
+                }
+            }
+            if case .skipIntro = action {
+                button.accessibilityLabel = String(localized: "Skip the opening credits")
+            } else {
+                button.accessibilityLabel = String(localized: "Next Episode")
+            }
+            controller.contextualActions = [button]
         }
 
         func observeCompletion(_ player: AVPlayer, onEnded: @escaping () -> Void) {
@@ -399,6 +467,7 @@ struct PlayerView: UIViewControllerRepresentable {
                     self.restoreAssistantPause()
                     self.assistantPause = nil
                     self.panel = nil
+                    self.refreshAction()
                     if resume && UIApplication.shared.applicationState == .active { self.player?.play() }
                 }
             }
@@ -407,6 +476,7 @@ struct PlayerView: UIViewControllerRepresentable {
             host.modalTransitionStyle = .crossDissolve
             host.view.backgroundColor = .clear
             panel = host
+            refreshAction()
             controller.present(host, animated: true)
         }
 
@@ -451,6 +521,10 @@ struct PlayerView: UIViewControllerRepresentable {
             // Natural completion also dismisses the cover, which calls dismantle afterwards.
             guard !finished else { return }
             finished = true
+            if let actionObserver { player?.removeTimeObserver(actionObserver) }
+            actionObserver = nil
+            onNext = nil
+            refreshAction()
             panel?.dismiss(animated: false)
             panel = nil
             completion.stop()

@@ -24,3 +24,10 @@
 "Enter a question of up to 500 characters." = "Enter a question of up to 500 characters.";
 "Too many questions. Try again in a minute." = "Too many questions. Try again in a minute.";
 "The assistant is unavailable. Try again later." = "The assistant is unavailable. Try again later.";
+"Skip Intro" = "Skip Intro";
+"Skip the opening credits" = "Skip the opening credits";
+"Next: Ep. %lld" = "Next: Ep. %lld";
+"Next Episode" = "Next Episode";
+"Episode finished" = "Episode finished";
+"Could not play the next episode." = "Could not play the next episode.";
+"Contains data from IntroDB (introdb.app), available under the ODbL." = "Contains data from IntroDB (introdb.app), available under the ODbL.";
