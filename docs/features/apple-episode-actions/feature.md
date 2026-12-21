@@ -22,7 +22,9 @@ alongside its transport controls. The Ask panel suppresses both actions.
 
 At [natural completion](../apple-client/feature.md#playback-completion), a
 viewer with a successor can choose Next Episode or Close, even without any
-markers. Movies and episodes without a successor return to their details.
+markers. If the file ends before the episode list arrives, the viewer can
+close the player while it waits. Movies and episodes without a successor
+return to their details.
 
 ## Timing data
 
@@ -30,6 +32,8 @@ The client fetches the [IntroDB snapshot](https://api.introdb.app/open-data/)
 independently of playback. It sends no title identifier, episode number or
 server credentials to IntroDB. The compressed file lives in the device cache.
 Concurrent reads share a refresh. A successful download is fresh for a day.
+The player uses matching cached markers immediately during a refresh.
+A lookup without usable markers waits for the new snapshot.
 On failure the client keeps any valid previous copy and retries after 15
 minutes on demand. Download and decompression limits are 8 and 48 MiB.
 
@@ -56,6 +60,9 @@ can look like a finale. Specials stay in their own season.
 The client requests the next title and playback plan only on selection.
 An unsuccessful request leaves the original viewing intact. After a successful
 resolution, Next Episode counts the remaining credits as skipped to the end.
+Both this action and natural completion report the longest local edition's
+duration, which the server uses to determine whether the episode was watched.
+The buttons always follow the selected edition's timeline.
 The next episode starts at its saved resume point or at the beginning, using
 its own default version order and server track preferences. Each viewing
 owns its session and serializes progress before its final stop. Manual Back

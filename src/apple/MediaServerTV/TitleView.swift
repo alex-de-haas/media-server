@@ -193,7 +193,7 @@ struct TitleView: View {
 
         // Choosing Next Episode skips the remaining credits, including on short shows
         // with long credits. A failed transition or Back still records the actual time.
-        if let duration = current.version?.durationSeconds, duration > 0 {
+        if let duration = current.detail.episodeCompletionSeconds {
             current.history.finish(duration) {}
         }
         episode = next

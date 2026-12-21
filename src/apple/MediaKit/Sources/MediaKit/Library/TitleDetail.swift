@@ -200,6 +200,15 @@ public struct TitleDetail: Equatable, Sendable {
     /// Ordered as the server ordered them, with the default first when it named one.
     public let versions: [TitleVersion]
 
+    /// UserDataService measures completion against the longest source for the item.
+    /// Use this only for an episode that ended or whose remaining credits were skipped.
+    public var episodeCompletionSeconds: Double? {
+        guard kind == "Episode", let longest = versions.map(\.durationSeconds).max(), longest > 0 else {
+            return nil
+        }
+        return longest
+    }
+
     /// Backdrop and logo as URLs into this instance, already carrying their cache tags.
     public let backdropPath: String?
 

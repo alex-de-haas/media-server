@@ -1119,6 +1119,23 @@ struct EpisodeContextTests {
         return EpisodeContext(series: series, season: season, episode: episode)
     }
 
+    @Test func completionUsesTheLibraryDurationWithoutChangingTheSelectedTimeline() throws {
+        let sources = #"""
+        "mediaSources":[
+          {"id":"short","fileName":"short.mp4","container":"mp4","sizeBytes":123,"durationTicks":12000000000,"streams":[]},
+          {"id":"long","fileName":"long.mp4","container":"mp4","sizeBytes":456,"durationTicks":15000000000,"streams":[]}
+        ]
+        """#
+        let json = item("episode", "Show").replacingOccurrences(of: #""mediaSources":[]"#, with: sources)
+        func detail(_ json: String) throws -> TitleDetail {
+            TitleDetail(try JSONDecoder().decode(Components.Schemas.NativeItemDto.self, from: Data(json.utf8)))
+        }
+        let episode = try detail(json.replacingOccurrences(of: #""kind":"Movie""#, with: #""kind":"Episode""#))
+        #expect(episode.versions.first?.durationSeconds == 1200)
+        #expect(episode.episodeCompletionSeconds == 1500)
+        #expect(try detail(json).episodeCompletionSeconds == nil)
+    }
+
     @Test func followingFileRetainsSeriesIdentityAndSkipsTheCoveredRange() throws {
         let current = row("double", 2, 3, end: 4)
         let next = row("next", 2, 5, end: 6)

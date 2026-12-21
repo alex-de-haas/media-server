@@ -48,8 +48,7 @@ struct PlayerView: UIViewControllerRepresentable {
     let nextNumber: Int?
     let onNext: () -> Void
     let onProgress: (Double) -> Void
-    let onPlaybackEnded: () -> Void
-    let onFinished: (Double) -> Void
+    let onFinished: (Double, Bool) -> Void
 
     func makeUIViewController(context: Context) -> AVPlayerViewController {
         // No `preferredForwardBufferDuration`, and its removal is a measurement rather than a tidy-up.
@@ -109,7 +108,7 @@ struct PlayerView: UIViewControllerRepresentable {
         }
 
         context.coordinator.observe(player, onProgress: onProgress)
-        context.coordinator.observeCompletion(player, onEnded: onPlaybackEnded)
+        context.coordinator.observeCompletion(player)
         context.coordinator.guardPlayback(player)
         context.coordinator.present(
             controller, audio: audioTracks, subtitles: subtitleTracks,
@@ -181,7 +180,7 @@ struct PlayerView: UIViewControllerRepresentable {
     final class Coordinator {
         private static let log = Logger(subsystem: "com.haas.mediaserver", category: "playback")
 
-        private let onFinished: (Double) -> Void
+        private let onFinished: (Double, Bool) -> Void
 
         /// Set by `observe`, and read only from the main actor. See there.
         private var onProgress: ((Double) -> Void)?
@@ -227,7 +226,7 @@ struct PlayerView: UIViewControllerRepresentable {
         private var subtitleTask: Task<Void, Never>?
         private var subtitlesEnabled = false
 
-        init(onFinished: @escaping (Double) -> Void, diagnostics: PlaybackDiagnostics?,
+        init(onFinished: @escaping (Double, Bool) -> Void, diagnostics: PlaybackDiagnostics?,
              itemID: String, isEpisode: Bool, assistant: ViewingAssistant) {
             self.onFinished = onFinished
             self.diagnostics = diagnostics
@@ -316,11 +315,9 @@ struct PlayerView: UIViewControllerRepresentable {
             controller.contextualActions = [button]
         }
 
-        func observeCompletion(_ player: AVPlayer, onEnded: @escaping () -> Void) {
+        func observeCompletion(_ player: AVPlayer) {
             completion.start(watching: player) { [weak self] in
-                guard let self else { return }
-                self.finish()
-                onEnded()
+                self?.finish(reachedEnd: true)
             }
         }
 
@@ -517,8 +514,8 @@ struct PlayerView: UIViewControllerRepresentable {
 
         /// The position is read from the player rather than passed in: whichever controller was showing,
         /// this is the one thing that knows where the viewer actually got to.
-        func finish() {
-            // Natural completion also dismisses the cover, which calls dismantle afterwards.
+        func finish(reachedEnd: Bool = false) {
+            // Dismantling after a natural end must not close the same session twice.
             guard !finished else { return }
             finished = true
             if let actionObserver { player?.removeTimeObserver(actionObserver) }
@@ -552,7 +549,7 @@ struct PlayerView: UIViewControllerRepresentable {
             overlay?.view.removeFromSuperview()
             overlay?.removeFromParent()
             overlay = nil
-            onFinished(position.isFinite ? position : 0)
+            onFinished(position.isFinite ? position : 0, reachedEnd)
         }
     }
 }

@@ -39,6 +39,7 @@ struct PlaybackScreen: View {
 
     @State private var markers = EpisodeMarkers()
     @State private var next: EpisodeContext?
+    @State private var checkedNext = false
     @State private var advancing = false
     @State private var ended = false
     @State private var offerNext = false
@@ -55,13 +56,14 @@ struct PlaybackScreen: View {
             switchTracks: switchTracks,
             markers: markers, nextNumber: advancing ? nil : next?.episode, onNext: { advancing = true },
             onProgress: current.history.report,
-            onPlaybackEnded: {
-                ended = true
-                if !advancing {
-                    if next != nil { offerNext = true } else { close() }
+            onFinished: { position, reachedEnd in
+                let completion = reachedEnd ? current.detail.episodeCompletionSeconds : nil
+                current.history.finish(completion ?? position, afterStop: stopped)
+                if reachedEnd {
+                    ended = true
+                    finishOrOfferNext()
                 }
-            },
-            onFinished: { current.history.finish($0, afterStop: stopped) }
+            }
         )
         .task {
             guard let episode = current.episode, let version else { return }
@@ -69,7 +71,11 @@ struct PlaybackScreen: View {
         }
         .task {
             guard let episode = current.episode else { return }
-            next = try? await library.nextEpisode(after: episode)
+            let result = try? await library.nextEpisode(after: episode)
+            guard !Task.isCancelled else { return }
+            next = result
+            checkedNext = true
+            finishOrOfferNext()
         }
         .task(id: advancing) {
             guard advancing, let next else { return }
@@ -78,7 +84,15 @@ struct PlaybackScreen: View {
             failed = true
         }
         .overlay {
-            if advancing { ProgressView().controlSize(.large) }
+            if advancing {
+                ProgressView().controlSize(.large)
+            } else if ended && current.episode != nil && !checkedNext {
+                VStack(spacing: 24) {
+                    ProgressView().controlSize(.large)
+                    Button("Close", action: close)
+                }
+                .onExitCommand(perform: close)
+            }
         }
         .alert("Episode finished", isPresented: $offerNext) {
             Button("Next Episode") { advancing = true }
@@ -87,6 +101,14 @@ struct PlaybackScreen: View {
         .alert("Could not play the next episode.", isPresented: $failed) {
             Button("Close", role: .cancel) { if ended { close() } }
         }
+    }
+
+    // A seek to the end can beat the episode list. Wait for both events in either order.
+    private func finishOrOfferNext() {
+        guard ended, !advancing, !failed else { return }
+        guard current.episode != nil else { close(); return }
+        guard checkedNext else { return }
+        if next != nil { offerNext = true } else { close() }
     }
 
     private func switchTracks(_ audio: String?, _ subtitle: String?, _ off: Bool) async -> PlayableStream? {

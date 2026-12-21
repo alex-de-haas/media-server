@@ -25,19 +25,20 @@ public actor IntroDB {
     }
 
     public func markers(imdbID: String, season: Int, episode: Int, duration: Double) async -> EpisodeMarkers {
-        guard duration.isFinite, duration > 0, season >= 0, episode > 0,
+        guard !Task.isCancelled, duration.isFinite, duration > 0, season >= 0, episode > 0,
               imdbID.hasPrefix("tt"), (3...16).contains(imdbID.utf8.count),
               imdbID.utf8.dropFirst(2).allSatisfy({ (48...57).contains($0) }) else { return .init() }
-        if Date() >= refreshAfter, refresh == nil {
-            refresh = Task { await load() }
-        }
-        await refresh?.value
+        if Date() >= refreshAfter, refresh == nil { load() }
+        // A slow daily refresh can outlast the opening. Wait only when the cached edition has no usable markers.
+        let cached = csv.map { Self.lookup(in: $0, imdbID: imdbID, season: season, episode: episode, duration: duration) }
+            ?? EpisodeMarkers()
+        guard cached == EpisodeMarkers(), let refresh else { return cached }
+        await refresh.value
         guard let csv, !Task.isCancelled else { return .init() }
         return Self.lookup(in: csv, imdbID: imdbID, season: season, episode: episode, duration: duration)
     }
 
-    private func load() async {
-        defer { refresh = nil }
+    private func load() {
         let now = Date()
         if csv == nil,
            let info = try? FileManager.default.attributesOfItem(atPath: cache.path),
@@ -48,13 +49,18 @@ public actor IntroDB {
             refreshAfter = modified.addingTimeInterval(Self.day)
             if now < refreshAfter { return }
         }
+        refresh = Task { await update() }
+    }
+
+    private func update() async {
+        defer { refresh = nil }
         guard let data = try? await download(), let decoded = Self.decode(data) else {
             // A failed refresh keeps the last good snapshot and backs off across episode changes.
-            refreshAfter = now.addingTimeInterval(15 * 60)
+            refreshAfter = Date().addingTimeInterval(15 * 60)
             return
         }
         csv = decoded
-        refreshAfter = now.addingTimeInterval(Self.day)
+        refreshAfter = Date().addingTimeInterval(Self.day)
         try? data.write(to: cache, options: .atomic)
     }
 

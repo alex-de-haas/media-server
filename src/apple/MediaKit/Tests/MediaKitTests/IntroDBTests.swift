@@ -82,7 +82,41 @@ struct IntroDBTests {
         let stale = IntroDB(cache: file, download: download)
         #expect(await stale.markers(imdbID: "tt1234567", season: 1, episode: 1, duration: 20) == expected)
         #expect(await stale.markers(imdbID: "tt1234567", season: 1, episode: 2, duration: 20) == EpisodeMarkers())
+        #expect(await stale.markers(imdbID: "tt1234567", season: 1, episode: 1, duration: 20) == expected)
         #expect(await source.requests == 2)
+    }
+
+    @Test("Stale disk and memory hits return during one slow refresh, and a miss gets the new snapshot")
+    func slowRefresh() async throws {
+        let file = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        // The stale snapshot has only S01E02. The refresh adds S01E01.
+        let old = Data(base64Encoded:
+            "H4sIAAAAAAAA/x2Kuw6DMAwAd77FVE54qXxHpy5RwKbyEAdh0+8vdLnTSSeFliQEYqnUrzAYZ6sKvItVuvNTWB3M8+GpGLDSrbXqJsS6Xsu5FDGTqmmt5/WeO2VnStkb9xC7fhgn2CBABFE/KiD0iAjh8SdEjGOLUxu7V3jOIcwDvpsffl1jTJkAAAA=")!
+        try old.write(to: file)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -90_000)], ofItemAtPath: file.path)
+        let source = Source()
+        let started = AsyncStream<Void>.makeStream()
+        let release = AsyncStream<Void>.makeStream()
+        let watchdog = Task {
+            try await Task.sleep(for: .seconds(5))
+            Issue.record("A cached hit blocked on the refresh or failed to start it")
+            started.continuation.finish()
+            release.continuation.finish()
+        }
+        defer { watchdog.cancel() }
+        let db = IntroDB(cache: file) {
+            let data = try await source.download()
+            started.continuation.finish()
+            for await _ in release.stream {}
+            return data
+        }
+        #expect(await db.markers(imdbID: "tt1234567", season: 1, episode: 2, duration: 20).intro == 0..<4)
+        for await _ in started.stream {}
+        #expect(await db.markers(imdbID: "tt1234567", season: 1, episode: 2, duration: 20).intro == 0..<4)
+        release.continuation.finish()
+        #expect(await db.markers(imdbID: "tt1234567", season: 1, episode: 1, duration: 20).intro == 0..<5)
+        #expect(await source.requests == 1)
     }
 
     @Test("Damaged or oversized gzip data cannot replace a cached snapshot")
@@ -96,6 +130,7 @@ struct IntroDBTests {
         let oversized = Self.gzip.dropLast(4) + Data(repeating: 255, count: 4)
         for invalid in [damaged, oversized, Data()] {
             let db = IntroDB(cache: file, download: { invalid })
+            #expect(await db.markers(imdbID: "tt1234567", season: 1, episode: 2, duration: 20) == EpisodeMarkers())
             #expect(await db.markers(imdbID: "tt1234567", season: 1, episode: 1, duration: 20).outro == 17..<20)
             #expect(try Data(contentsOf: file) == Self.gzip)
         }

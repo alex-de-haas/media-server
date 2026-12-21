@@ -216,10 +216,11 @@ that always works; over-claiming breaks one.
 At the end of a movie or the last available episode, the tvOS player closes
 and returns to the current title. With a successor, the viewer can choose
 [Next Episode](../apple-episode-actions/feature.md) or Close. Playback never
-advances on a timer. Completion reports the final position and refreshes the
-title's watched state through the same stop path as manual dismissal.
-The player stops its loader, recovery and track-switch tasks before dismissing; teardown
-reports the stop only once. Releasing the completion observer also removes its
+advances on a timer. Completed episodes report the duration the library uses
+for watched status. Manual dismissal reports the actual position. Both refresh
+the title's watched state through the same stop path.
+The player stops its loader, recovery and track-switch tasks before dismissal.
+Teardown reports the stop only once. Releasing the completion observer also removes its
 notification registration, even without an explicit stop. Completion follows the current
 player item after track switches or loader recovery and ignores notifications from
 replaced or unrelated items.
