@@ -89,3 +89,9 @@ and a tvOS microphone. Verify that disconnection stops audio capture and restore
 Press Home during Live and check that the socket closes before the app returns. With and
 without Live, compare the pause time and reported progress before Home and after reopening
 Ask. Check that Back stays paused and only Resume continues playback.
+
+On a physical Apple TV, repeat the pause, question and resume flow with both a film
+and a series. Use the Siri Remote for dictation and a compatible headset for microphone
+input. Confirm that Home stops capture and that Resume restores the original audio track.
+Simulator tests with keyboard input and a local WebSocket server cover captions, PCM
+playback and pause restoration independently of the microphone.
