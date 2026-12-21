@@ -1,6 +1,7 @@
 import AVFoundation
 import MediaKit
 import SwiftUI
+import UIKit
 
 /// The panel belongs to a single pause. Closing it clears both the draft and the last exchange.
 struct ViewingPanel: View {
@@ -9,9 +10,9 @@ struct ViewingPanel: View {
     let isEpisode: Bool
     let stream: PlayableStream
     let position: Double
+    let restorePause: () -> Void
     let close: (Bool) -> Void
 
-    @Environment(\.scenePhase) private var scenePhase
     @State private var voice = ViewingConversation()
     @State private var draft = ""
     @State private var previous: ViewingExchange?
@@ -143,8 +144,13 @@ struct ViewingPanel: View {
         .onChange(of: voice.status) { _, state in
             if state == .disconnected && draft.isEmpty { draft = voice.prompt }
         }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .background { voice.stop() }
+        // This modal has its own UIHostingController. Its SwiftUI scene phase can stay
+        // active after Home. Temporary inactivity during dictation should keep Live open.
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
+            voice.stop()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            restorePause()
         }
         .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)) { event in
             let reason = event.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt

@@ -27,6 +27,7 @@ final class ViewingConversation {
         reply = ""
         lastSpeakerWasUser = true
         receiveTask = Task {
+            guard current === call, !Task.isCancelled else { return }
             if microphone {
                 let allowed = await AVAudioApplication.requestRecordPermission()
                 guard current === call else { return }
@@ -88,6 +89,7 @@ final class ViewingConversation {
         reply = ""
         lastSpeakerWasUser = true
         Task {
+            guard current === call else { return }
             do { try await call.ask(text) }
             catch { if current === call { stop(.disconnected) } }
         }

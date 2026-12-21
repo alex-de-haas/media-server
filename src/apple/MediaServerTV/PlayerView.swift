@@ -187,6 +187,8 @@ struct PlayerView: UIViewControllerRepresentable {
 
         private weak var controller: AVPlayerViewController?
         private weak var panel: UIViewController?
+        // tvOS can move a paused item to a nearby keyframe in the background.
+        private var assistantPause: CMTime?
         private let itemID: String
         private let isEpisode: Bool
         private let assistant: ViewingAssistant
@@ -239,7 +241,10 @@ struct PlayerView: UIViewControllerRepresentable {
                 guard seconds.isFinite, seconds > 0 else { return }
                 // The observer was asked for on the main queue, so this already runs on the main
                 // actor; the hop is the one AVFoundation's block signature cannot state.
-                MainActor.assumeIsolated { self?.onProgress?(seconds) }
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.onProgress?(self.assistantPause?.seconds ?? seconds)
+                }
             }
         }
 
@@ -366,20 +371,35 @@ struct PlayerView: UIViewControllerRepresentable {
             controller.transportBarCustomMenuItems = items
         }
 
+        private func restoreAssistantPause() {
+            guard !finished, let player, let time = assistantPause else { return }
+            player.pause()
+            if player.currentTime() != time {
+                player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero)
+            }
+        }
+
         private func openAssistant() {
             guard !finished, let controller, controller.presentedViewController == nil,
                   let player, let chosen, chosen.canAsk else { return }
-            let position = player.currentTime().seconds
-            guard position.isFinite, position >= 0 else { return }
+            let rate = player.rate
             player.pause()
+            let time = player.currentTime()
+            guard time.isNumeric, time >= .zero else {
+                if rate != 0 { player.rate = rate }
+                return
+            }
+            assistantPause = time
             let view = ViewingPanel(assistant: assistant, itemID: itemID, isEpisode: isEpisode,
-                                    stream: chosen, position: position) { [weak self] resume in
+                                    stream: chosen, position: time.seconds,
+                                    restorePause: { [weak self] in self?.restoreAssistantPause() }) { [weak self] resume in
                 guard let self, let panel = self.panel, !panel.isBeingDismissed else { return }
                 panel.dismiss(animated: true) { [weak self] in
                     guard let self, !self.finished else { return }
+                    self.restoreAssistantPause()
+                    self.assistantPause = nil
                     self.panel = nil
-                    if resume { self.player?.play() }
-                    else { self.player?.pause() }
+                    if resume && UIApplication.shared.applicationState == .active { self.player?.play() }
                 }
             }
             let host = UIHostingController(rootView: view)
@@ -445,7 +465,7 @@ struct PlayerView: UIViewControllerRepresentable {
             subtitleTask?.cancel()
             subtitleTask = nil
 
-            let position = player?.currentTime().seconds ?? 0
+            let position = assistantPause?.seconds ?? player?.currentTime().seconds ?? 0
             player?.pause()
 
             if let token, let player {

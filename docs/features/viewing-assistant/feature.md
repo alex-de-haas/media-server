@@ -1,6 +1,6 @@
 ---
 created: 2026-12-20
-updated: 2026-12-20
+updated: 2026-12-21
 summary: The Apple TV player pauses for questions about watched episodes and recent dialogue through a shared Hosty Live connection.
 components: [src/api, src/apple]
 ---
@@ -30,8 +30,10 @@ question only fills the field. These actions can incur provider charges.
   recent text exchange for follow-ups. **Cancel** cancels a text request.
 
 **End conversation** disconnects Live. **Close** and Back leave playback paused.
-**Resume** continues with the same player and tracks. Closing the panel discards the
-conversation. The app sends no film audio or video frames.
+**Resume** continues with the same player and tracks. When the viewer returns from Home,
+the panel stays paused at the original position. Live stays disconnected until the viewer
+starts another conversation. Closing the panel discards the conversation. The app sends
+no film audio or video frames.
 
 ## Live transport
 
@@ -84,3 +86,6 @@ formats. Check the generated OpenAPI fingerprint and MediaKit transport tests. E
 direct and remux playback, focus, dictation, cancellation, track switching, Back and
 Resume on Apple TV. Check the first spoken answer and a follow-up with Siri dictation
 and a tvOS microphone. Verify that disconnection stops audio capture and restores playback.
+Press Home during Live and check that the socket closes before the app returns. With and
+without Live, compare the pause time and reported progress before Home and after reopening
+Ask. Check that Back stays paused and only Resume continues playback.
