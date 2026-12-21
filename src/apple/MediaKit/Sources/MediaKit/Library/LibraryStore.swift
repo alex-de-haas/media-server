@@ -114,10 +114,15 @@ public final class LibraryStore {
         return detail
     }
 
-    public func episodes(for seriesID: String, seasonID: String) async throws -> [TitleEpisode] {
+    public func episodes(for seriesID: String, seasonID: String?) async throws -> [TitleEpisode] {
         let response = try await session.api().getNativeEpisodes(path: .init(id: seriesID), query: .init(seasonId: seasonID))
         if case .notFound = response { throw EpisodeLoadError.missingOrUnsupported }
         return try response.ok.body.json.map(TitleEpisode.init)
+    }
+
+    public func nextEpisode(after current: EpisodeContext) async throws -> EpisodeContext? {
+        let rows = try await episodes(for: current.seriesID, seasonID: nil)
+        return current.successor(in: rows)
     }
 
     public func load() async {

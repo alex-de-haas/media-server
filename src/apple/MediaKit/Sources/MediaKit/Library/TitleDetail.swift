@@ -180,6 +180,7 @@ public struct TitleDetail: Equatable, Sendable {
     public let seasons: [TitleSeason]
     public var isSeries: Bool { kind == "Series" }
     public let id: String
+    public let imdbID: String?
     public let title: String
     public let year: Int?
     public let overview: String?
@@ -199,6 +200,15 @@ public struct TitleDetail: Equatable, Sendable {
     /// Ordered as the server ordered them, with the default first when it named one.
     public let versions: [TitleVersion]
 
+    /// UserDataService measures completion against the longest source for the item.
+    /// Use this only for an episode that ended or whose remaining credits were skipped.
+    public var episodeCompletionSeconds: Double? {
+        guard kind == "Episode", let longest = versions.map(\.durationSeconds).max(), longest > 0 else {
+            return nil
+        }
+        return longest
+    }
+
     /// Backdrop and logo as URLs into this instance, already carrying their cache tags.
     public let backdropPath: String?
 
@@ -216,6 +226,7 @@ extension TitleDetail {
             TitleSeason(id: $0.id, number: $0.seasonNumber.map(Int.init), title: $0.title, episodeCount: Int($0.episodeCount))
         }.sorted { ($0.number ?? Int.max, $0.id) < ($1.number ?? Int.max, $1.id) }
         self.id = detail.id
+        self.imdbID = detail.imdbId
         self.title = detail.title
         self.year = detail.year.map(Int.init)
         self.overview = detail.overview

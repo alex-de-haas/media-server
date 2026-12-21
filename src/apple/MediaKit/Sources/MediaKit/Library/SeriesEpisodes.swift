@@ -15,6 +15,9 @@ public struct TitleSeason: Identifiable, Equatable, Sendable {
 
 public struct TitleEpisode: Identifiable, Equatable, Sendable {
     public let id: String
+    let seasonID: String?
+    let seasonNumber: Int?
+    let isAvailable: Bool
     public let number: Int?
     public let numberEnd: Int?
     public let title: String
@@ -46,6 +49,10 @@ public struct TitleEpisode: Identifiable, Equatable, Sendable {
     init(_ dto: Components.Schemas.NativeEpisodeDto) {
         let episode = dto.episode
         id = episode.id
+        seasonID = episode.seasonId
+        seasonNumber = episode.seasonNumber.map(Int.init)
+        // The native endpoint already filters unavailable items. Older responses can omit media.
+        isAvailable = episode.media.map { $0.versionCount > 0 } ?? true
         number = episode.episodeNumber.map(Int.init)
         numberEnd = episode.episodeNumberEnd.map(Int.init)
         title = episode.title
