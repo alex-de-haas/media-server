@@ -1,7 +1,7 @@
 ---
 status: Blocked
 created: 2026-12-20
-updated: 2026-12-20
+updated: 2026-12-21
 summary: Let viewers ask about earlier episodes and the paused scene from the Apple TV player.
 components: [src/api, src/apple]
 ---
@@ -24,14 +24,19 @@ before sending. Use a foreground Live voice session while paused. Keep the text 
 
 ## Verification
 
-D3 is blocked on the tvOS SDK, Xcode and an Apple TV. The Windows host can parse Swift
-and run the portable MediaKit tests in a Linux container. Both suites pass (14 tests).
-The pre-voice Linux API run passed 2,404 tests. The six remaining tests passed with the
-manifest, skill and Apple fixtures. The 19 targeted tests after the voice change include
-the WebSocket relay and authenticated surface. The OpenAPI hash matches the Swift client.
-Tests use local sockets and test doubles for the upstream. No paid calls were made.
+D3 still needs a physical Apple TV for Siri Remote dictation and a conversation over a
+compatible headset with a Live provider. Check the first reply and a follow-up, confirm
+that Home stops capture and verify that Resume restores the film's audio.
 
-Build the tvOS target on macOS and exercise the player with the Siri Remote, a compatible headset and a Live connection before closing D3.
+On macOS, the tvOS 26.5 and 27.3 simulators reproduced a Live session surviving Home.
+On 26.5 the pause jumped from 3.36 to 4.00 seconds. After the fix, XCUITest confirmed
+that Live disconnected in the background and that reopening Ask after Home preserved
+the original position on both simulators. The tests used synthetic media, keyboard
+input and a local WebSocket server with captions and PCM audio. They did not exercise
+microphone capture or a paid provider.
+
+The 266 MediaKit tests passed. The generated OpenAPI document matches the Swift client.
+The prior API run passed 2,413 tests, including the Live relay and authentication tests.
 
 Use synthetic profiles and a stub provider. Check a skipped episode, a later watched episode,
 a rewind, an unavailable provider and an unconfigured server. Verify that neither the movie

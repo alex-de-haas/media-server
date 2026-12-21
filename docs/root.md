@@ -239,7 +239,7 @@ Plans: 7 In Progress · 2 Blocked · 2 Draft · 1 On Hold.
 - [Torznab Release Search](features/torznab-search/feature.md) — Administrators search Jackett trackers or an existing Torznab feed from Activity or a movie and send a selected release to a writable catalog. · [plan](features/torznab-search/plan.md): Blocked, 3/4, updated 2026-12-07
 - [Track Extraction](features/track-extraction/feature.md) — Write a version's embedded audio and subtitle tracks out as files beside it, recorded as external streams.
 - [Video Part Joining](features/video-part-joining/feature.md) — Join two versions of a movie into one Matroska version from the management table.
-- [Viewing assistant](features/viewing-assistant/feature.md) — The Apple TV player pauses for questions about watched episodes and recent dialogue through a shared Hosty Live connection. · [plan](features/viewing-assistant/plan.md): Blocked, 4/5, updated 2026-12-20
+- [Viewing assistant](features/viewing-assistant/feature.md) — The Apple TV player pauses for questions about watched episodes and recent dialogue through a shared Hosty Live connection. · [plan](features/viewing-assistant/plan.md): Blocked, 4/5, updated 2026-12-21
 - [Watch-History Calendar](features/watch-history-calendar/feature.md) — The Watched calendar shows personal play history and lets administrators browse other users' history. · [plan](features/watch-history-calendar/plan.md): In Progress, 2/3, updated 2026-11-09
 - [Watch-History Deletion](features/watch-history-deletion/feature.md) — A user can delete one recorded play from their own watch history.
 - [Watch-History Manual Entries](features/watch-history-manual-entries/feature.md) — Users can log, date or re-date a viewing in their own watch history.
