@@ -51,6 +51,70 @@ public sealed class IngestPipelineTests
         Assert.True(await database.MetadataRecords.AnyAsync(record => record.MediaItemId == movie.Id && record.Language == "en-US"));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Probe_retries_an_invisible_move_within_the_ingest_budget(bool becomesVisible)
+    {
+        var hidden = new HidePlacedFile();
+        using var harness = new PipelineTestHarness(services => services.AddSingleton<IPipelineStage>(hidden));
+        StrongMatch(harness);
+        var (ingestId, _, _) = await harness.SeedCompletedDownloadAsync(
+            CatalogType.Movie, "Inception.2010.1080p", "movie.mkv");
+
+        await harness.Orchestrator.DriveAsync(ingestId, default);
+        using var scope = harness.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<MediaServerDbContext>();
+        var item = await db.IngestItems.SingleAsync();
+        Assert.Equal(IngestStage.Probe, item.Stage);
+        Assert.Equal(IngestStatus.Pending, item.Status);
+        Assert.NotNull(item.NextAttemptAt);
+        Assert.Contains("organize", item.StagesCompleted);
+        Assert.DoesNotContain("probe", item.StagesCompleted);
+        Assert.False(await db.MediaSources.AnyAsync());
+
+        if (!becomesVisible)
+        {
+            for (var attempt = 2; attempt <= 5; attempt++)
+            {
+                Assert.Equal(IngestStatus.Pending, item.Status);
+                await harness.Orchestrator.DriveAsync(ingestId, default);
+                await db.Entry(item).ReloadAsync();
+            }
+            Assert.Equal(IngestStatus.Failed, item.Status);
+            Assert.Null(item.NextAttemptAt);
+            Assert.Contains((await db.SourceFiles.SingleAsync()).RelativePath, item.LastError);
+            Assert.False(await db.MediaSources.AnyAsync());
+            return;
+        }
+
+        File.Move(hidden.Destination + ".hidden", hidden.Destination);
+        await harness.Orchestrator.DriveAsync(ingestId, default);
+        await db.Entry(item).ReloadAsync();
+        Assert.Equal(IngestStatus.Done, item.Status);
+        Assert.Null(item.LastError);
+        var source = await db.MediaSources.SingleAsync();
+        Assert.Equal((await db.SourceFiles.SingleAsync()).PlacementPath, source.Path);
+    }
+
+    // Hide the real organizer's output once between Organize and Probe.
+    private sealed class HidePlacedFile : IPipelineStage
+    {
+        public string Destination { get; private set; } = "";
+        public string Key => "hide";
+        public PipelinePhase Phase => PipelinePhase.Processing;
+        public int Order => 450;
+        public IngestStage Stage => IngestStage.Organize;
+        public bool ShouldRun(IngestContext context) => !context.Item.StagesCompleted.Contains(Key);
+
+        public Task<StageResult> RunAsync(IngestContext context, CancellationToken cancellationToken)
+        {
+            Destination = Path.Combine(context.Catalog.Root, context.SourceFiles.Single().RelativePath);
+            File.Move(Destination, Destination + ".hidden");
+            return Task.FromResult<StageResult>(StageResult.Done);
+        }
+    }
+
     [Fact]
     public async Task Re_identifying_the_same_title_reuses_one_media_item()
     {

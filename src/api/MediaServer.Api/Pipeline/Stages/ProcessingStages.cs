@@ -238,6 +238,14 @@ public sealed class ProbeStage(IMediaProbe probe, MediaServerDbContext database)
             var absolute = Path.Combine(context.Catalog.Root, sourceFile.RelativePath.Replace('/', Path.DirectorySeparatorChar));
             if (!BlurayPaths.Exists(absolute))
             {
+                // A Windows-backed mount can briefly hide a renamed download until
+                // the last open handle closes. Resume at Probe with the existing
+                // retry budget, without repeating placement or accepting a missing file.
+                if (context.Download is { EngineReleased: true } && sourceFile.PlacementPath == sourceFile.RelativePath)
+                    return new StageResult.Failed(
+                        $"Cannot access the moved file: {sourceFile.RelativePath}. Check the catalog mount and retry.",
+                        Retryable: true);
+
                 return new StageResult.Failed(
                     $"Organized source file is missing on disk: {sourceFile.RelativePath}.", Retryable: false);
             }

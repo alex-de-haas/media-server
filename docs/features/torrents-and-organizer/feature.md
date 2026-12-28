@@ -1,6 +1,6 @@
 ---
 created: 2026-06-15
-updated: 2026-12-14
+updated: 2026-12-27
 summary: Torrents download through the external torrent-engine app and each file runs through one ingest pipeline into the catalog.
 ---
 
@@ -360,8 +360,11 @@ versions in the canonical library folder:
   `SourceFile` and probed `MediaSource` point at its actual library file.
 - **Require a successful move before publishing.** Organize fails if an assigned playable file is
   missing or cannot be organized, and keeps staging roots containing unorganized playable files.
-  Probe also rejects files still under `.incoming/` or missing on disk. Temporary paths do not become
-  published versions that disappear when completed ingest history is cleared.
+  Probe rejects paths still under `.incoming/`. A moved download can be temporarily
+  invisible on a Windows mount while an open handle closes. When the engine has
+  released the download and the path matches its recorded placement, Probe uses
+  the ingest's bounded retry budget without moving the file again. A missing file
+  never reaches publication.
 
 ## Removal Semantics
 
@@ -532,6 +535,8 @@ Backend tests should use xUnit. Required coverage:
   database claims whose files are missing. Claim queries filter candidate paths in SQL, cache repeated
   candidates, and preserve Unicode case rules without loading all catalog claims. Missing or staged
   files cannot pass through to publish.
+- If a moved download disappears at Probe, retry without repeating Organize. Check
+  that renewed access publishes one source and persistent failure exhausts the retry budget.
 - Post-publish remap moves/renames the canonical file without touching unrelated
   files.
 - Catalog scan imports orphan root files (confident → published, low-confidence →
