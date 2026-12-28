@@ -24,8 +24,8 @@ importers:
         specifier: ^3.2.2
         version: 3.2.2(react@19.3.1)
       '@hosty-sdk/app':
-        specifier: ^0.63.0
-        version: 0.63.0(@types/react@19.3.4)(next@16.5.3(@babel/core@7.29.7(supports-color@7.2.0))(@opentelemetry/api@1.10.0)(@playwright/test@1.66.1)(@types/node@26.6.12)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+        specifier: ^0.64.0
+        version: 0.64.0(@types/react@19.3.4)(next@16.5.3(@babel/core@7.29.7(supports-color@7.2.0))(@opentelemetry/api@1.10.0)(@playwright/test@1.66.1)(@types/node@26.6.12)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@opentelemetry/api':
         specifier: 1.10.0
         version: 1.10.0
@@ -404,8 +404,8 @@ packages:
     engines: {node: '>=6'}
     hasBin: true
 
-  '@hosty-sdk/app@0.63.0':
-    resolution: {integrity: sha512-eyCqQlVl/r5ylnAUhAjg04J8tOOt7DHfndOdlvkcDb9ZH36hJ2YmalQMSkGj7AzYzF3XJg0Dp1YFma1s7M8+hQ==}
+  '@hosty-sdk/app@0.64.0':
+    resolution: {integrity: sha512-3S1X4gLozrZMe2mMXzKAV+QF3/dqSl4ZEiKO0hKXMK0oeBjZnbE9T4LLMh74T76fvoO8Ewj04IGwLMUke9XVFQ==}
     peerDependencies:
       next: ^16.5.1
       react: ^19.2.8
@@ -3883,7 +3883,7 @@ snapshots:
       protobufjs: 7.6.6
       yargs: 17.7.3
 
-  '@hosty-sdk/app@0.63.0(@types/react@19.3.4)(next@16.5.3(@babel/core@7.29.7(supports-color@7.2.0))(@opentelemetry/api@1.10.0)(@playwright/test@1.66.1)(@types/node@26.6.12)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
+  '@hosty-sdk/app@0.64.0(@types/react@19.3.4)(next@16.5.3(@babel/core@7.29.7(supports-color@7.2.0))(@opentelemetry/api@1.10.0)(@playwright/test@1.66.1)(@types/node@26.6.12)(react-dom@19.3.1(react@19.3.1))(react@19.3.1))(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
     dependencies:
       '@noble/hashes': 2.5.1
       lucide-react: 1.94.0(@types/react@19.3.4)(react@19.3.1)
